@@ -1,0 +1,81 @@
+{
+  "schema_version": 2,
+  "model_type": "class_weighted_logistic_regression",
+  "feature_names": [
+    "log_followers",
+    "log_following",
+    "log_media_count",
+    "log_bio_length",
+    "log_follower_following_ratio",
+    "username_length",
+    "username_digit_ratio",
+    "has_profile_picture",
+    "is_private"
+  ],
+  "means": [
+    5.3455932907251285,
+    6.076793411428708,
+    2.7976043700859448,
+    1.8509523012729223,
+    -0.7312001207035799,
+    11.15107296137339,
+    0.04558765998407768,
+    0.9210300429184549,
+    0.655793991416309
+  ],
+  "standard_deviations": [
+    1.389242999979298,
+    1.1062013078960604,
+    1.7587661020671252,
+    1.8138063892194214,
+    1.4476307111692874,
+    3.014900215972861,
+    0.11157508386558526,
+    0.2696918666924978,
+    0.47510865308745437
+  ],
+  "weights": [
+    -1.1829688834712333,
+    0.37563053983931277,
+    -1.2402996760058393,
+    -0.17124385243795448,
+    -1.4218765272849463,
+    -0.13937262568562186,
+    0.5165612403018311,
+    -0.7680478879304959,
+    -1.1008932911664082
+  ],
+  "bias": -2.5619911103532127,
+  "threshold": 0.5,
+  "review_band": 0.06,
+  "signal_stats": {
+    "log_follow_ratio_mean": -0.7312001207035799,
+    "log_follow_ratio_standard_deviation": 1.4476307111692874
+  },
+  "class_weights": {
+    "0": 0.6036269430051814,
+    "1": 2.9125
+  },
+  "cross_validation_metrics": {
+    "accuracy": 0.9450643776824035,
+    "fake_precision": 0.7857142857142857,
+    "fake_recall": 0.935,
+    "fake_f1": 0.8538812785388128,
+    "real_specificity": 0.9471502590673575,
+    "balanced_accuracy": 0.9410751295336788,
+    "confusion_matrix": {
+      "true_negative": 914,
+      "false_positive": 51,
+      "false_negative": 13,
+      "true_positive": 187
+    }
+  },
+  "dataset_summary": {
+    "unique_profiles": 1165,
+    "training_rows": 1165,
+    "evaluated_rows": 1165,
+    "evaluation_method": "stratified_5_fold_cross_validation",
+    "fold_count": 5,
+    "random_seed": 42
+  }
+}
