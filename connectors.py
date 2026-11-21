@@ -234,10 +234,9 @@ class SocialConnectors:
 
         instagram_token = self.credentials.get("INSTAGRAM_ACCESS_TOKEN")
         meta_token = self.credentials.get("META_ACCESS_TOKEN")
-        token = instagram_token or meta_token
-        if not token:
+        if not instagram_token and not meta_token:
             raise RuntimeError(
-                "Instagram lookup is not configured. Add META_ACCESS_TOKEN and IG_BUSINESS_ACCOUNT_ID to Streamlit Secrets. The token needs Meta's Instagram Business Discovery permissions."
+                "Instagram is not connected yet. Use the Connect Instagram account button on the page to authorize the account being checked. This requires an eligible Business/Creator account. Searching a different public professional account requires Business Discovery access; private and personal profiles are unavailable."
             )
 
         accounts = self.credentials.get("INSTAGRAM_ACCOUNTS") or []
@@ -280,10 +279,27 @@ class SocialConnectors:
         version = self.credentials.get("META_API_VERSION") or self.credentials.get("INSTAGRAM_API_VERSION", "v27.0")
         fields = "id,username,name,biography,followers_count,follows_count,media_count,profile_picture_url,website"
         if matching_account:
-            # The profile owner explicitly connected and shared this asset.
-            # Instagram Login tokens use graph.instagram.com; Facebook Login
-            # tokens use graph.facebook.com.
-            host = "graph.instagram.com" if instagram_token and not meta_token else "graph.facebook.com"
+            # Instagram Login is scoped to the account that authorized it. Use
+            # that token only when the requested target is that exact account.
+            own_username = self.credentials.get("INSTAGRAM_USERNAME")
+            own_id = self.credentials.get("INSTAGRAM_ACCOUNT_ID")
+            is_instagram_login_target = bool(
+                instagram_token
+                and own_id
+                and str(matching_account.get("id")) == str(own_id)
+                and own_username
+                and str(own_username).casefold() == target.casefold()
+            )
+            if is_instagram_login_target:
+                token = instagram_token
+                host = "graph.instagram.com"
+            elif meta_token:
+                token = meta_token
+                host = "graph.facebook.com"
+            else:
+                raise RuntimeError(
+                    "Instagram Login can read only the account that authorized it. Connect the searched account, or configure Business Discovery to search another eligible public Business/Creator profile."
+                )
             url = f"https://{host}/{version}/{matching_account['id']}"
             payload = self._request_json(url, params={"fields": fields, "access_token": token})
             if isinstance(payload.get("data"), list):
@@ -294,6 +310,11 @@ class SocialConnectors:
             # Official Business Discovery can return profile fields for another
             # public Business/Creator account. It does not return personal/private
             # profiles and it cannot resolve arbitrary numeric IDs.
+            if not meta_token:
+                raise RuntimeError(
+                    "Instagram Login can read only the connected account. To search another public professional profile, Business Discovery must be configured."
+                )
+            token = meta_token
             requester = next(
                 (account for account in accounts if isinstance(account, dict) and account.get("id")),
                 None,

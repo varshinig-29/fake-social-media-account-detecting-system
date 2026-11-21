@@ -17,6 +17,7 @@ from dotenv import load_dotenv
 
 from connectors import PLATFORMS, SocialConnectors, parse_account_identifier
 from generate_data import generate_dataset
+from instagram_oauth import InstagramOAuthError, authorization_url, complete_login, verify_state
 from train_model import MODEL_FEATURES, engineer_features, train_and_save_model
 
 
@@ -25,6 +26,7 @@ load_dotenv(APP_DIR / ".env", override=False)
 MODEL_PATH = APP_DIR / "models" / "fake_detector_pipeline.pkl"
 DATA_PATH = APP_DIR / "data" / "social_accounts.csv"
 APP_NAME = "Fake Social Media Account Detecting System"
+APP_PUBLIC_URL = "https://fake-social-media-account-detecting-system.streamlit.app/"
 
 st.set_page_config(page_title=APP_NAME, page_icon="🛡️", layout="wide")
 
@@ -131,6 +133,88 @@ def get_credentials() -> dict:
     ]
     saved = st.session_state.get("connected_tokens", {})
     return {name: saved.get(name) or _secret_value(name) for name in names}
+
+
+def _instagram_oauth_settings() -> dict:
+    return {
+        "app_id": _secret_value("INSTAGRAM_APP_ID"),
+        "app_secret": _secret_value("INSTAGRAM_APP_SECRET"),
+        "redirect_uri": _secret_value("INSTAGRAM_REDIRECT_URI") or APP_PUBLIC_URL,
+        "api_version": _secret_value("INSTAGRAM_API_VERSION") or "v27.0",
+    }
+
+
+def _handle_instagram_oauth_callback():
+    """Complete Instagram Business Login without exposing credentials to the browser."""
+    params = st.query_params
+    code = str(params.get("code", "") or "").split("#", 1)[0]
+    provider_error = str(params.get("error", "") or "")
+    if not code and not provider_error:
+        return
+
+    settings = _instagram_oauth_settings()
+    state = str(params.get("state", "") or "")
+    try:
+        if not settings["app_id"] or not settings["app_secret"]:
+            raise InstagramOAuthError("Instagram sign-in is not ready. The app owner must finish the private Meta OAuth setup.")
+        if not verify_state(state, str(settings["app_secret"])):
+            raise InstagramOAuthError("Instagram sign-in expired or could not be verified. Please connect again.")
+        if provider_error or not code:
+            raise InstagramOAuthError("Instagram sign-in was cancelled. You can try connecting again.")
+
+        login = complete_login(
+            code,
+            str(settings["app_id"]),
+            str(settings["app_secret"]),
+            str(settings["redirect_uri"]),
+            str(settings["api_version"]),
+        )
+        saved = dict(st.session_state.get("connected_tokens", {}))
+        saved.update({
+            "INSTAGRAM_ACCESS_TOKEN": login["token"],
+            "INSTAGRAM_ACCOUNT_ID": login["account_id"],
+            "INSTAGRAM_USERNAME": login["username"],
+        })
+        st.session_state["connected_tokens"] = saved
+        st.session_state.pop("last_scan", None)
+        st.session_state.pop("manual_result", None)
+        st.session_state.pop("lookup_pending", None)
+
+        target = str(st.session_state.get("account_identifier", "__hari__charan__10")).strip().lstrip("@")
+        if login["username"].casefold() == target.casefold():
+            st.session_state["instagram_oauth_profile_pending_score"] = login["profile"]
+            st.session_state["instagram_oauth_notice"] = (
+                "success", f"Connected @{login['username']}. Profile details are loaded for scoring."
+            )
+        else:
+            st.session_state["instagram_oauth_notice"] = (
+                "warning",
+                f"Connected @{login['username']}, but the search field is @{target}. Instagram Login can read only the account that signed in.",
+            )
+    except InstagramOAuthError as exc:
+        st.session_state["instagram_oauth_notice"] = ("error", str(exc))
+    except Exception:
+        st.session_state["instagram_oauth_notice"] = (
+            "error", "Instagram could not finish connecting. Check the Meta app configuration and try again."
+        )
+
+    # Remove the one-time authorization code from the visible app URL.
+    try:
+        st.query_params.clear()
+    except Exception:
+        pass
+    st.rerun()
+
+
+def _instagram_authorization_link() -> str | None:
+    settings = _instagram_oauth_settings()
+    if not settings["app_id"] or not settings["app_secret"]:
+        return None
+    return authorization_url(
+        str(settings["app_id"]),
+        str(settings["app_secret"]),
+        str(settings["redirect_uri"]),
+    )
 
 
 @st.cache_resource(show_spinner="Loading account screening model…")
@@ -474,7 +558,7 @@ def _credentials_panel(bundle):
         saved = st.session_state.get("connected_tokens", {})
         configured = get_credentials()
         with st.expander("Connect app tokens / API keys", expanded=False):
-            st.caption("For Instagram, add META_ACCESS_TOKEN and IG_BUSINESS_ACCOUNT_ID under Streamlit Cloud → App settings → Secrets. Keep tokens out of chat and source files.")
+            st.caption("Connect Instagram from the main page. App credentials stay server-side; never enter an Instagram password here or in chat.")
             with st.form("credential_form"):
                 x_token = st.text_input("X API bearer token", type="password", key="input_x_token", placeholder="Optional")
                 yt_key = st.text_input("YouTube Data API key", type="password", key="input_yt_key", placeholder="Optional")
@@ -496,18 +580,39 @@ def _credentials_panel(bundle):
 
         credentials = get_credentials()
         st.markdown("#### Instagram connection")
-        instagram_ready = bool(credentials.get("META_ACCESS_TOKEN") and credentials.get("IG_BUSINESS_ACCOUNT_ID"))
-        if instagram_ready:
+        oauth_link = _instagram_authorization_link()
+        instagram_discovery_ready = bool(credentials.get("META_ACCESS_TOKEN") and credentials.get("IG_BUSINESS_ACCOUNT_ID"))
+        instagram_self_ready = bool(
+            credentials.get("INSTAGRAM_ACCESS_TOKEN")
+            and credentials.get("INSTAGRAM_ACCOUNT_ID")
+            and credentials.get("INSTAGRAM_USERNAME")
+        )
+        if instagram_discovery_ready:
             st.markdown('<div class="status-on">● Instagram Business Discovery · Ready</div>', unsafe_allow_html=True)
             st.caption("Search supports eligible public Business/Creator profiles. Personal and private profiles are not available through this API.")
+        elif instagram_self_ready:
+            st.markdown(f'<div class="status-on">● Instagram · Connected as @{html.escape(str(credentials.get("INSTAGRAM_USERNAME")))}</div>', unsafe_allow_html=True)
+            st.caption("This connection can read only the authorized professional account. It cannot search other Instagram accounts.")
+            if st.button("Disconnect this session", key="disconnect_instagram_session", use_container_width=True):
+                saved = dict(st.session_state.get("connected_tokens", {}))
+                for key in ("INSTAGRAM_ACCESS_TOKEN", "INSTAGRAM_ACCOUNT_ID", "INSTAGRAM_USERNAME"):
+                    saved.pop(key, None)
+                st.session_state["connected_tokens"] = saved
+                st.session_state.pop("last_scan", None)
+                st.rerun()
+        elif oauth_link:
+            st.markdown('<div class="status-off">○ Instagram · Ready to connect</div>', unsafe_allow_html=True)
+            st.caption("Sign in with the Instagram account you want the app to check. Only its authorized profile is read.")
+            st.link_button("Connect Instagram account", oauth_link, use_container_width=True)
         else:
             st.markdown('<div class="status-off">○ Instagram · Not configured</div>', unsafe_allow_html=True)
-            st.info("Add META_ACCESS_TOKEN and IG_BUSINESS_ACCOUNT_ID in Streamlit Cloud → App settings → Secrets. Use a Facebook Login for Business user token with instagram_basic and pages_read_engagement permissions.")
+            st.info("Instagram sign-in can be connected from this web page once the app's private OAuth settings are configured. Instagram API sign-in supports eligible Business/Creator accounts. To search other public professional profiles, Meta Business Discovery access is required.")
         if credentials.get("META_ACCESS_TOKEN"):
             st.caption("Meta access token is used server-side for Instagram Business Discovery and supported Facebook Page lookups.")
 
         statuses = [
-            ("Instagram Business Discovery", instagram_ready),
+            ("Instagram Business Discovery", instagram_discovery_ready),
+            ("Instagram self-profile login", instagram_self_ready),
             ("Facebook Pages · Meta", bool(credentials.get("META_ACCESS_TOKEN"))),
             ("X API v2", bool(credentials.get("X_BEARER_TOKEN"))),
             ("YouTube Data API", bool(credentials.get("YOUTUBE_API_KEY"))),
@@ -521,7 +626,7 @@ def _credentials_panel(bundle):
                 st.markdown(f'<div class="status-off">○ {html.escape(label)} · Standby / limited</div>', unsafe_allow_html=True)
         with st.expander("OAuth and API access notes"):
             st.markdown("""
-            - **Instagram:** Business Discovery searches eligible public Business/Creator usernames through Meta's Facebook Login for Business API. Configure a Meta user token and connected professional account ID in Streamlit Secrets. Meta does not provide this lookup for arbitrary private/personal accounts or numeric IDs. Posts and media are not fetched.
+            - **Instagram:** The page's Connect button uses Instagram Business Login to read the professional account that signs in. Business Discovery can search other eligible public Business/Creator usernames when configured. Neither method can read private/personal profiles through this app. Posts and media are not fetched.
             - **Facebook:** the connector supports Pages, not personal profiles.
             - **X / YouTube:** API credentials, quotas, and scopes must be enabled for your developer project.
             - **Reddit:** this app uses OAuth and a descriptive User-Agent.
@@ -547,12 +652,18 @@ def _credentials_panel(bundle):
 
 
 def main():
-    if st.session_state.get("ui_revision") != "instagram-profile-lookup-v3":
+    if st.session_state.get("ui_revision") != "instagram-profile-lookup-v5":
         for key in ("account_identifier", "manual_result", "last_scan", "lookup_pending", "demo_profile_pending", "run_demo_now"):
             st.session_state.pop(key, None)
         st.session_state["platform_hint"] = "Instagram"
-        st.session_state["ui_revision"] = "instagram-profile-lookup-v3"
+        st.session_state["account_identifier"] = "__hari__charan__10"
+        st.session_state["ui_revision"] = "instagram-profile-lookup-v5"
+    _handle_instagram_oauth_callback()
     bundle = load_model_bundle("profile-text-v2")
+    connected_profile = st.session_state.pop("instagram_oauth_profile_pending_score", None)
+    if connected_profile:
+        scored = score_profile(connected_profile, bundle)
+        st.session_state["last_scan"] = (scored, "LIVE API FETCHED")
     _credentials_panel(bundle)
 
     st.markdown(
@@ -566,7 +677,25 @@ def main():
     check_tab, batch_tab, about_tab = st.tabs(["Check an account", "Batch CSV scanner", "How it works"])
     with check_tab:
         st.markdown("#### Account lookup")
-        st.caption("Search a public Instagram username. Meta returns profile data for eligible Business/Creator accounts when the official API is configured. Personal or private profiles may be unavailable.")
+        st.caption("The search starts with @__hari__charan__10. Connect that Instagram professional account here to load its profile details and score. Edit the username to search another eligible public Business/Creator profile through Business Discovery.")
+        auth_link = _instagram_authorization_link()
+        credentials = get_credentials()
+        instagram_self_ready = bool(
+            credentials.get("INSTAGRAM_ACCESS_TOKEN")
+            and credentials.get("INSTAGRAM_ACCOUNT_ID")
+            and credentials.get("INSTAGRAM_USERNAME")
+        )
+        if instagram_self_ready:
+            st.success(f"Instagram connected as @{credentials['INSTAGRAM_USERNAME']}. Search this same account to load its profile and score.")
+        elif auth_link:
+            st.link_button("Connect Instagram account", auth_link, use_container_width=True)
+        else:
+            st.info("Instagram sign-in is not ready yet. The app owner must configure the private Instagram OAuth settings once; after that, account connection and search happen here. Never enter your Instagram password into this app.")
+
+        oauth_notice = st.session_state.pop("instagram_oauth_notice", None)
+        if oauth_notice:
+            level, message = oauth_notice
+            getattr(st, level if level in {"success", "warning", "error", "info"} else "info")(message)
 
         with st.form("account_lookup_form"):
             c1, c2 = st.columns([3, 1])
@@ -689,7 +818,7 @@ def main():
         **Important limitation:** The included labels are synthetic examples, not verified social-media accounts. Validation metrics measure performance on generated data only and do not establish accuracy on live accounts. Profile text and counts can be incomplete, ambiguous, or changed by account owners, so the result is a screening aid rather than proof.
         """)
         st.markdown("#### API coverage")
-        st.markdown("Live account lookup is implemented for eligible public Instagram Business/Creator profiles through Meta Business Discovery, Facebook Pages, X, YouTube, and Reddit when valid API credentials and permissions are configured. Instagram lookup uses usernames, not arbitrary numeric profile IDs. Arbitrary TikTok and LinkedIn profiles, private/personal Instagram profiles, and Facebook personal profiles are not available through these official connectors. If live lookup is unavailable, a user can score profile-header details visible to them. The web cannot bypass platform privacy controls.")
+        st.markdown("Live account lookup is implemented for an Instagram Business/Creator profile that signs into this app, and for other eligible public Instagram Business/Creator profiles through Meta Business Discovery. Facebook Pages, X, YouTube, and Reddit also have limited live lookups when credentials and permissions are configured. Instagram Login reads only the account that authorized the app; searching other profiles requires Business Discovery. Private/personal Instagram profiles and Facebook personal profiles are not available through these official connectors. If live lookup is unavailable, a user can score profile-header details visible to them. The web cannot bypass platform privacy controls.")
         st.markdown("The Instagram connector does not request posts or media. It uses fields such as username, name, bio, profile-picture presence, follower/following counts, and media count when Meta returns them for a shared professional account. Post text, captions, and images are never analyzed.")
         st.markdown("#### Run locally / deploy")
         st.code("python -m venv .venv\n.venv\\Scripts\\activate  # Windows\npython -m pip install -r requirements.txt\npython generate_data.py\npython train_model.py\nstreamlit run app.py", language="powershell")
