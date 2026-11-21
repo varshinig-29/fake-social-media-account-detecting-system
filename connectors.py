@@ -27,6 +27,12 @@ PROFILE_COLUMNS = [
 ]
 
 
+class APIResponseError(RuntimeError):
+    def __init__(self, message: str, code=None):
+        super().__init__(message)
+        self.code = code
+
+
 def _none_or_number(value):
     try:
         if value is None or value == "":
@@ -133,6 +139,8 @@ def parse_account_identifier(value: str, platform_hint: str = "Auto-detect") -> 
         raise ValueError("Choose a supported platform from the selector.")
     if len(candidate) > 200 or re.search(r"[\x00-\x1f]", candidate):
         raise ValueError("That account identifier does not look valid.")
+    if platform == "Instagram" and not candidate.isdigit() and not re.fullmatch(r"[A-Za-z0-9._]{1,30}", candidate):
+        raise ValueError("Enter one Instagram username (1–30 letters, numbers, periods, or underscores) or its profile URL. Remove any extra text.")
     return {"platform": platform, "username": candidate, "raw": raw}
 
 
@@ -209,16 +217,12 @@ class SocialConnectors:
             error = payload["error"]
             code = error.get("code") if isinstance(error, dict) else None
             if code in {4, 17, 32, 613}:
-                raise RuntimeError("The platform API rate limit or access limit was reached.")
-            raise RuntimeError("The platform API returned an account lookup error. Check access and permissions.")
+                raise APIResponseError("The platform API rate limit or access limit was reached.", code=code)
+            raise APIResponseError("The platform API returned an account lookup error. Check access and permissions.", code=code)
         return payload
 
     def _instagram(self, username):
         target = str(username).strip()
-        token = self.credentials.get("INSTAGRAM_ACCESS_TOKEN")
-        if not token:
-            raise RuntimeError("Connect an Instagram professional account with the Instagram button in the API Hub.")
-
         # Business Discovery takes a username (not an arbitrary numeric Instagram
         # ID). Validate before embedding it in Graph API's nested-field expression.
         if not re.fullmatch(r"[A-Za-z0-9._]{1,30}", target):
@@ -227,6 +231,14 @@ class SocialConnectors:
                     "Meta can look up a connected account by its numeric ID, but Business Discovery searches other accounts by username. Enter the Instagram @username or profile URL."
                 )
             raise RuntimeError("Enter a valid Instagram username (letters, numbers, periods, or underscores).")
+
+        instagram_token = self.credentials.get("INSTAGRAM_ACCESS_TOKEN")
+        meta_token = self.credentials.get("META_ACCESS_TOKEN")
+        token = instagram_token or meta_token
+        if not token:
+            raise RuntimeError(
+                "Instagram lookup is not configured. Add META_ACCESS_TOKEN and IG_BUSINESS_ACCOUNT_ID to Streamlit Secrets. The token needs Meta's Instagram Business Discovery permissions."
+            )
 
         accounts = self.credentials.get("INSTAGRAM_ACCOUNTS") or []
         if isinstance(accounts, str):
@@ -248,6 +260,12 @@ class SocialConnectors:
             ),
             None,
         )
+        configured_account_id = self.credentials.get("IG_BUSINESS_ACCOUNT_ID")
+        if not matching_account and configured_account_id and str(configured_account_id) == target:
+            matching_account = {
+                "id": str(configured_account_id),
+                "username": self.credentials.get("IG_BUSINESS_USERNAME") or target,
+            }
         if not matching_account:
             fallback_username = self.credentials.get("INSTAGRAM_USERNAME")
             fallback_id = self.credentials.get("INSTAGRAM_ACCOUNT_ID")
@@ -259,11 +277,14 @@ class SocialConnectors:
             raise RuntimeError(
                 "This numeric Instagram ID is not one of the accounts connected to the app. Meta Business Discovery searches other eligible accounts by @username, not by arbitrary numeric ID. Enter the profile URL or @username."
             )
-        version = self.credentials.get("INSTAGRAM_API_VERSION", "v27.0")
+        version = self.credentials.get("META_API_VERSION") or self.credentials.get("INSTAGRAM_API_VERSION", "v27.0")
         fields = "id,username,name,biography,followers_count,follows_count,media_count,profile_picture_url,website"
         if matching_account:
             # The profile owner explicitly connected and shared this asset.
-            url = f"https://graph.facebook.com/{version}/{matching_account['id']}"
+            # Instagram Login tokens use graph.instagram.com; Facebook Login
+            # tokens use graph.facebook.com.
+            host = "graph.instagram.com" if instagram_token and not meta_token else "graph.facebook.com"
+            url = f"https://{host}/{version}/{matching_account['id']}"
             payload = self._request_json(url, params={"fields": fields, "access_token": token})
             if isinstance(payload.get("data"), list):
                 data = payload["data"][0] if payload["data"] else {}
@@ -277,14 +298,23 @@ class SocialConnectors:
                 (account for account in accounts if isinstance(account, dict) and account.get("id")),
                 None,
             )
+            if configured_account_id:
+                requester = {
+                    "id": str(configured_account_id),
+                    "username": self.credentials.get("IG_BUSINESS_USERNAME") or "connected professional account",
+                }
             if requester is None:
                 fallback_id = self.credentials.get("INSTAGRAM_ACCOUNT_ID")
                 fallback_username = self.credentials.get("INSTAGRAM_USERNAME")
                 if fallback_id:
                     requester = {"id": str(fallback_id), "username": fallback_username or "connected account"}
             if requester is None:
+                if instagram_token and not meta_token:
+                    raise RuntimeError(
+                        "This Instagram Login token can read the account that authorized it. To search other public professional usernames, configure META_ACCESS_TOKEN and IG_BUSINESS_ACCOUNT_ID for Meta Business Discovery."
+                    )
                 raise RuntimeError(
-                    "Connect an Instagram professional account first. Meta Business Discovery needs a connected professional account to search public Business/Creator usernames."
+                    "Instagram lookup needs a connected professional account ID. Add IG_BUSINESS_ACCOUNT_ID in Streamlit Secrets."
                 )
             discovery_fields = "username,name,biography,followers_count,follows_count,media_count,profile_picture_url,website"
             expression = f"business_discovery.username({target}){{{discovery_fields}}}"
@@ -294,6 +324,18 @@ class SocialConnectors:
                     url,
                     params={"fields": expression, "access_token": token},
                 )
+            except APIResponseError as exc:
+                if exc.code in {4, 17, 32, 613}:
+                    raise RuntimeError("Instagram lookup rate limit reached. Try again later.") from exc
+                if exc.code == 190:
+                    raise RuntimeError("The Meta Instagram access token expired or was rejected. Reconnect the professional account.") from exc
+                if exc.code in {100, 803}:
+                    raise RuntimeError(
+                        "Account not found or unavailable. It may be private, personal, age-restricted, or not a public Business/Creator profile."
+                    ) from exc
+                raise RuntimeError(
+                    "Meta denied this Instagram lookup. Check the app's Business Discovery permissions and configuration."
+                ) from exc
             except requests.RequestException as exc:
                 response = getattr(exc, "response", None)
                 error_payload = {}
@@ -309,21 +351,21 @@ class SocialConnectors:
                     raise RuntimeError("The Meta Instagram access token expired or was rejected. Reconnect the professional account.") from exc
                 if error_code in {100, 803}:
                     raise RuntimeError(
-                        f"Meta could not resolve @{target}. Verify the username and whether it belongs to an eligible public Business/Creator account."
+                        "Account not found or unavailable. It may be private, personal, age-restricted, or not a public Business/Creator profile."
                     ) from exc
                 raise RuntimeError(
-                    "Meta denied Business Discovery. This lookup requires the Instagram API with Facebook Login for Business and the permissions enabled for that endpoint (Meta documents instagram_basic and pages_read_engagement). The current basic-only login may not support searching other accounts. No posts or media were requested."
+                    "Meta denied Business Discovery. This lookup requires Facebook Login for Business with instagram_basic and pages_read_engagement enabled for the app. No posts or media were requested."
                 ) from exc
             except RuntimeError as exc:
                 if "account lookup error" in str(exc).lower():
                     raise RuntimeError(
-                        "Meta denied Business Discovery. This lookup requires the Instagram API with Facebook Login for Business and the permissions enabled for that endpoint (Meta documents instagram_basic and pages_read_engagement). The current basic-only login may not support searching other accounts. No posts or media were requested."
+                        "Meta denied Business Discovery. This lookup requires Facebook Login for Business with instagram_basic and pages_read_engagement enabled for the app. No posts or media were requested."
                     ) from exc
                 raise
             data = payload.get("business_discovery") or {}
             if not data:
                 raise RuntimeError(
-                    f"Meta could not find @{target} through Business Discovery. It supports public Instagram Business/Creator accounts only; verify the username and API permissions."
+                    "Account not found or unavailable. It may be private, personal, age-restricted, or not a public Business/Creator profile."
                 )
         connected_username = data.get("username")
         if not connected_username:
@@ -344,6 +386,8 @@ class SocialConnectors:
             has_profile_pic=int(bool(data.get("profile_picture_url"))), is_private=None,
             bio_length=len(bio), has_external_url=int(bool(data.get("website"))),
         )
+        result["profile_picture_url"] = data.get("profile_picture_url")
+        result["profile_url"] = f"https://www.instagram.com/{connected_username}/"
         result["activity"] = {"status": "not_requested", "note": "Instagram screening uses profile metadata only; no posts, captions, or media were fetched."}
         return result
 

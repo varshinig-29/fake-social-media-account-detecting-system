@@ -3,4 +3,7 @@ __pycache__/
 venv/
 .runtime/
 work/
+.env
+.env.*
+!.env.example
 .streamlit/secrets.toml

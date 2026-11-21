@@ -42,29 +42,25 @@ The app also creates the CSV and trains a model on first launch if those files d
 
 ## Configure official API credentials
 
-For local development, create `.streamlit/secrets.toml` from `.streamlit/secrets.toml.example`. Keep the real secrets file out of version control. In Streamlit Community Cloud, add the same keys under **App settings → Secrets**. Alternatively, use the sidebar password inputs for session-only use. A value entered in the running app takes precedence over the corresponding secret.
+For local development, copy `.env.example` to `.env` and add the credentials. `.env` is ignored by Git. You can also use `.streamlit/secrets.toml` from `.streamlit/secrets.toml.example`. In Streamlit Community Cloud, add credentials under **App settings → Secrets**. Secrets are read server-side and are never sent to the browser.
 
 | Key | Used for | Notes |
 |---|---|---|
-| `INSTAGRAM_APP_ID` | Instagram Unified Login | Meta App ID. |
-| `INSTAGRAM_APP_SECRET` | Instagram Unified Login | Kept server-side; required to exchange the login code. Never commit it. |
-| `INSTAGRAM_CONFIG_ID` | Instagram Unified Login | Configuration ID created in Meta's Facebook Login for Business dashboard. This project uses the custom configuration with only `instagram_basic`. |
-| `INSTAGRAM_REDIRECT_URI` | Instagram Unified Login | Must exactly match the HTTPS callback registered in Meta. For Streamlit Cloud, use the deployed `https://...streamlit.app/` URL. |
-| `INSTAGRAM_API_VERSION` | Instagram Unified Login | Defaults to `v27.0`. |
-| `META_ACCESS_TOKEN` | Facebook Pages only | Not used for Instagram. Requires Meta permissions for the requested Page. |
-| `META_API_VERSION` | Facebook Graph API | Defaults to `v21.0`; use a version supported by your app. |
+| `META_ACCESS_TOKEN` | Instagram and Facebook Pages | A Meta user access token from Facebook Login for Business. Instagram Business Discovery needs `instagram_basic` and `pages_read_engagement`, enabled for the app and token. |
+| `IG_BUSINESS_ACCOUNT_ID` | Instagram Business Discovery | ID of the professional Instagram account connected to the Facebook Login token. It is the source account used to make discovery requests. |
+| `META_API_VERSION` | Meta Graph API | Defaults to `v27.0`; set a version supported by your Meta app. |
 | `X_BEARER_TOKEN` | X API v2 | User lookup and limited public timeline metadata depend on your X API access level and quota. |
 | `YOUTUBE_API_KEY` | YouTube Data API v3 | Used for channel metadata and recent upload timestamps. |
 | `REDDIT_ACCESS_TOKEN` | Reddit API | OAuth token with appropriate read access. |
 | `REDDIT_USER_AGENT` | Reddit API | Set a descriptive application User-Agent. |
 
-To enable Instagram, the current login connects a professional account shared with the app. The redirect URL must be HTTPS and match Meta exactly. For searching a different account by username, the connector attempts Meta's official Business Discovery edge, which returns profile fields for eligible Business/Creator accounts only. Meta documents Business Discovery on the Instagram API with Facebook Login; its IG User requirements list `instagram_basic` and `pages_read_engagement`. The present basic-only Unified Login configuration may therefore reject that search. I have not expanded the app's requested permissions. If Meta rejects a lookup, the app reports it as unavailable instead of scraping Instagram. Numeric IDs can only be checked when they identify an account connected to this app; use `@username` or the profile URL for Business Discovery. Posts, captions, and media are never requested. See [Meta's IG User and Business Discovery reference](https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/v21.0/) and [Unified Login permissions](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-unified-login/permissions).
+The Instagram lookup accepts a username or profile URL and shows profile metadata in a responsive card. The connector requests account/profile fields only; it does not fetch posts, captions, or images. Meta Business Discovery is limited to eligible public Business/Creator profiles. Private or personal accounts, invalid usernames, and rate-limited requests produce clear errors or `UNKNOWN`; the app does not scrape or bypass platform restrictions. An arbitrary numeric Instagram ID cannot be resolved through Business Discovery. See [Meta's Business Discovery reference](https://developers.facebook.com/documentation/instagram-platform/instagram-graph-api/reference/ig-user/business_discovery) and [Instagram API permissions](https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/).
 
-Official API references: [Instagram API with Unified Login](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-unified-login/), [Instagram User fields](https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/), [Facebook Page reference](https://developers.facebook.com/docs/graph-api/reference/page/), [X user timeline endpoint](https://developer.x.com/en/docs/x-api/tweets/timelines/api-reference/get-users-id-tweets), [YouTube channels API](https://developers.google.com/youtube/v3/docs/channels/list), [YouTube playlist items API](https://developers.google.com/youtube/v3/docs/playlistItems/list), and [Reddit API documentation](https://www.reddit.com/dev/api/).
+Official API references: [Instagram Business Discovery](https://developers.facebook.com/documentation/instagram-platform/instagram-graph-api/reference/ig-user/business_discovery), [Instagram User fields and API requirements](https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/), [Facebook Page reference](https://developers.facebook.com/docs/graph-api/reference/page/), [X user timeline endpoint](https://developer.x.com/en/docs/x-api/tweets/timelines/api-reference/get-users-id-tweets), [YouTube channels API](https://developers.google.com/youtube/v3/docs/channels/list), [YouTube playlist items API](https://developers.google.com/youtube/v3/docs/playlistItems/list), and [Reddit API documentation](https://www.reddit.com/dev/api/).
 
 ### Platform coverage
 
-- **Instagram:** Connected professional profiles are fetched directly. Other eligible public Business/Creator accounts are looked up by username through Business Discovery if Meta permissions and login type allow it. Personal/private accounts and arbitrary unconnected numeric IDs are not supported by this official lookup. Profile fields only are requested; no posts/media are fetched.
+- **Instagram:** Eligible public Business/Creator profiles are looked up by username through Business Discovery when Meta credentials and permissions are configured. Personal/private accounts and arbitrary numeric IDs are not supported by this official lookup. Profile fields only are requested; no posts/media are fetched.
 - **Facebook:** Pages, subject to token permissions. Personal profiles are not supported.
 - **X:** User profile metadata and a small public timeline sample if the token's access plan allows it. A protected profile's posts are not fetched.
 - **YouTube:** Public channel metadata and upload timestamps.

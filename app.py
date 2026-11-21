@@ -3,22 +3,17 @@
 from __future__ import annotations
 
 import html
-import base64
-import hashlib
-import hmac
-import json
 import math
+import os
 import re
-import secrets as secure_random
-import time
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import urlparse
 
 import joblib
 import pandas as pd
 import plotly.graph_objects as go
-import requests
 import streamlit as st
+from dotenv import load_dotenv
 
 from connectors import PLATFORMS, SocialConnectors, parse_account_identifier
 from generate_data import generate_dataset
@@ -26,6 +21,7 @@ from train_model import MODEL_FEATURES, engineer_features, train_and_save_model
 
 
 APP_DIR = Path(__file__).resolve().parent
+load_dotenv(APP_DIR / ".env", override=False)
 MODEL_PATH = APP_DIR / "models" / "fake_detector_pipeline.pkl"
 DATA_PATH = APP_DIR / "data" / "social_accounts.csv"
 APP_NAME = "Fake Social Media Account Detecting System"
@@ -70,6 +66,20 @@ st.markdown(
     .status-on {color:#6EE7B7;font:600 11px 'JetBrains Mono',monospace;}
     .status-off {color:#A9B4C2;font:500 11px 'JetBrains Mono',monospace;}
     .small-note {color:#93A4BA;font:12px 'Space Grotesk',sans-serif;}
+    .ig-profile-card { background:rgba(13,20,38,.78); border:1px solid rgba(56,189,248,.25); border-radius:16px; box-shadow:0 8px 32px rgba(0,0,0,.35); padding:20px; margin:12px 0 18px; }
+    .ig-profile-head { display:flex; align-items:center; gap:16px; }
+    .ig-avatar { width:88px; height:88px; border-radius:50%; object-fit:cover; border:2px solid rgba(0,240,255,.55); box-shadow:0 0 18px rgba(0,240,255,.18); flex:0 0 88px; }
+    .ig-avatar-fallback { display:flex; align-items:center; justify-content:center; color:#00F0FF; background:rgba(0,240,255,.08); font:700 28px 'Space Grotesk',sans-serif; }
+    .ig-username { color:#00F0FF; font:600 14px 'JetBrains Mono',monospace; overflow-wrap:anywhere; }
+    .ig-full-name { color:#F3F8FF; font:700 22px 'Space Grotesk',sans-serif; margin-top:4px; overflow-wrap:anywhere; }
+    .ig-bio { color:#C3D2E5; white-space:pre-wrap; margin:16px 0; overflow-wrap:anywhere; }
+    .ig-profile-stats { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin:14px 0; }
+    .ig-stat { background:rgba(5,8,17,.45); border:1px solid rgba(56,189,248,.15); border-radius:12px; padding:12px; text-align:center; }
+    .ig-stat-value { color:#E8F2FF; font:700 18px 'JetBrains Mono',monospace; }
+    .ig-stat-label { color:#94A3B8; font:500 11px 'Space Grotesk',sans-serif; margin-top:3px; }
+    .ig-profile-link { color:#00F0FF; font:600 13px 'Space Grotesk',sans-serif; text-decoration:none; }
+    .ig-profile-link:hover { text-decoration:underline; }
+    @media (max-width:560px) { .ig-profile-card {padding:15px;} .ig-avatar {width:68px;height:68px;flex-basis:68px;} .ig-full-name {font-size:18px;} .ig-profile-stats {gap:6px;} .ig-stat {padding:9px 5px;} .ig-stat-value {font-size:15px;} }
     div.stButton > button { border-radius:10px; border:1px solid rgba(56,189,248,.30); background:rgba(11,19,36,.92); color:#CDEEFF; }
     div.stButton > button:hover { border-color:#00F0FF; color:#00F0FF; box-shadow:0 0 16px rgba(0,240,255,.14); }
     div.stButton > button[kind="primary"] { background:linear-gradient(90deg,rgba(8,145,178,.34),rgba(91,33,182,.32)); border:1px solid rgba(0,240,255,.48); }
@@ -96,29 +106,27 @@ def _secret_value(key: str):
         "META_ACCESS_TOKEN": ("meta", "access_token"),
         "IG_BUSINESS_ACCOUNT_ID": ("meta", "instagram_user_id"),
         "META_API_VERSION": ("meta", "api_version"),
-        "INSTAGRAM_APP_ID": ("instagram", "app_id"),
-        "INSTAGRAM_APP_SECRET": ("instagram", "app_secret"),
-        "INSTAGRAM_CONFIG_ID": ("instagram", "config_id"),
-        "INSTAGRAM_REDIRECT_URI": ("instagram", "redirect_uri"),
         "INSTAGRAM_API_VERSION": ("instagram", "api_version"),
         "YOUTUBE_API_KEY": ("youtube", "api_key"),
     }
     if key in nested_map:
         section, field = nested_map[key]
         try:
-            return st.secrets.get(section, {}).get(field)
+            value = st.secrets.get(section, {}).get(field)
+            if value not in (None, ""):
+                return value
         except Exception:
             # Missing secrets.toml also raises while resolving nested keys.
-            return None
-    return None
+            pass
+    value = os.getenv(key)
+    return value if value not in (None, "") else None
 
 
 def get_credentials() -> dict:
     names = [
-        "META_ACCESS_TOKEN", "IG_BUSINESS_ACCOUNT_ID", "META_API_VERSION",
-        "INSTAGRAM_APP_ID", "INSTAGRAM_APP_SECRET", "INSTAGRAM_CONFIG_ID",
-        "INSTAGRAM_REDIRECT_URI", "INSTAGRAM_API_VERSION",
-        "INSTAGRAM_ACCESS_TOKEN", "INSTAGRAM_USERNAME", "INSTAGRAM_ACCOUNT_ID", "INSTAGRAM_ACCOUNTS",
+        "META_ACCESS_TOKEN", "IG_BUSINESS_ACCOUNT_ID", "IG_BUSINESS_USERNAME", "META_API_VERSION",
+        "INSTAGRAM_API_VERSION", "INSTAGRAM_ACCESS_TOKEN", "INSTAGRAM_USERNAME",
+        "INSTAGRAM_ACCOUNT_ID", "INSTAGRAM_ACCOUNTS",
         "X_BEARER_TOKEN", "YOUTUBE_API_KEY", "REDDIT_ACCESS_TOKEN", "REDDIT_USER_AGENT",
     ]
     saved = st.session_state.get("connected_tokens", {})
@@ -293,10 +301,59 @@ def render_activity(profile: dict):
     st.caption("Activity timing and aggregate counts only; post text, captions, and images are not used for the verdict.")
 
 
+def _instagram_count(value):
+    if value is None or str(value).strip() == "":
+        return "Not available"
+    try:
+        number = float(value)
+        if not math.isfinite(number) or number < 0:
+            return "Not available"
+        return f"{int(number):,}"
+    except (TypeError, ValueError):
+        return "Not available"
+
+
+def render_instagram_profile_card(profile: dict):
+    username = str(profile.get("username") or "").strip().lstrip("@")
+    full_name = str(profile.get("display_name") or "Name not available")
+    bio = str(profile.get("bio_text") or "No bio returned by Instagram.")
+    profile_url = str(profile.get("profile_url") or f"https://www.instagram.com/{username}/")
+    image_url = str(profile.get("profile_picture_url") or "")
+    image_is_https = urlparse(image_url).scheme == "https"
+    if image_is_https:
+        avatar_html = f'<img class="ig-avatar" src="{html.escape(image_url, quote=True)}" alt="Instagram profile picture">'
+    else:
+        initials = html.escape((full_name[:1] or username[:1] or "?").upper())
+        avatar_html = f'<div class="ig-avatar ig-avatar-fallback">{initials}</div>'
+    stats = [
+        ("Followers", profile.get("followers_count")),
+        ("Following", profile.get("following_count")),
+        ("Posts", profile.get("posts_count")),
+    ]
+    stats_html = "".join(
+        f'<div class="ig-stat"><div class="ig-stat-value">{_instagram_count(value)}</div>'
+        f'<div class="ig-stat-label">{html.escape(label)}</div></div>'
+        for label, value in stats
+    )
+    st.markdown(
+        '<div class="ig-profile-card">'
+        '<div class="ig-profile-head">'
+        f'{avatar_html}<div><div class="ig-username">@{html.escape(username)}</div>'
+        f'<div class="ig-full-name">{html.escape(full_name)}</div></div></div>'
+        f'<div class="ig-bio">{html.escape(bio)}</div>'
+        f'<div class="ig-profile-stats">{stats_html}</div>'
+        f'<a class="ig-profile-link" href="{html.escape(profile_url, quote=True)}" target="_blank" rel="noopener noreferrer">View profile on Instagram ↗</a>'
+        '</div>',
+        unsafe_allow_html=True,
+    )
+
+
 def render_result(result: dict, source: str, bundle: dict):
     profile = result["profile"]
     username = str(profile.get("username") or st.session_state.get("account_identifier", "account"))
     st.markdown(f'<span class="source-tag">{html.escape(source)}</span>', unsafe_allow_html=True)
+    if profile.get("platform") == "Instagram" and source == "LIVE API FETCHED":
+        render_instagram_profile_card(profile)
     if profile.get("is_private") == 1:
         st.info("Private account mode: the score uses profile details the platform exposes, such as username, display name, bio, counts, and available header metadata. Private posts are not accessed.")
     else:
@@ -415,13 +472,10 @@ def _credentials_panel(bundle):
     with st.sidebar:
         st.markdown("### Connected Social Apps & API Hub")
         saved = st.session_state.get("connected_tokens", {})
+        configured = get_credentials()
         with st.expander("Connect app tokens / API keys", expanded=False):
-            st.caption("Credentials stay in this browser session. For deployment, use Streamlit secrets instead of sharing tokens.")
+            st.caption("For Instagram, add META_ACCESS_TOKEN and IG_BUSINESS_ACCOUNT_ID under Streamlit Cloud → App settings → Secrets. Keep tokens out of chat and source files.")
             with st.form("credential_form"):
-                ig_app_id = st.text_input("Instagram App ID", key="input_ig_app_id", placeholder="From Meta App Dashboard")
-                ig_app_secret = st.text_input("Instagram App Secret", type="password", key="input_ig_app_secret", placeholder="From Meta App Dashboard")
-                ig_config_id = st.text_input("Instagram Login configuration ID", key="input_ig_config_id", placeholder="From Meta → Facebook Login for Business → Configurations")
-                ig_redirect_uri = st.text_input("Instagram OAuth redirect URI", key="input_ig_redirect_uri", placeholder="HTTPS app URL, e.g. https://your-app.streamlit.app/")
                 x_token = st.text_input("X API bearer token", type="password", key="input_x_token", placeholder="Optional")
                 yt_key = st.text_input("YouTube Data API key", type="password", key="input_yt_key", placeholder="Optional")
                 reddit_token = st.text_input("Reddit OAuth access token", type="password", key="input_reddit_token", placeholder="Optional")
@@ -430,10 +484,6 @@ def _credentials_panel(bundle):
             if save:
                 updated = dict(saved)
                 for key, value in {
-                    "INSTAGRAM_APP_ID": ig_app_id,
-                    "INSTAGRAM_APP_SECRET": ig_app_secret,
-                    "INSTAGRAM_CONFIG_ID": ig_config_id,
-                    "INSTAGRAM_REDIRECT_URI": ig_redirect_uri,
                     "X_BEARER_TOKEN": x_token,
                     "YOUTUBE_API_KEY": yt_key,
                     "REDDIT_ACCESS_TOKEN": reddit_token,
@@ -445,65 +495,19 @@ def _credentials_panel(bundle):
                 st.success("Connection settings saved for this session.")
 
         credentials = get_credentials()
-        oauth_message = st.session_state.pop("instagram_oauth_message", None)
-        if oauth_message:
-            kind, message = oauth_message
-            (st.success if kind == "success" else st.error)(message)
-        st.markdown("#### Instagram Login")
-        instagram_token = credentials.get("INSTAGRAM_ACCESS_TOKEN")
-        instagram_accounts = credentials.get("INSTAGRAM_ACCOUNTS") or []
-        if isinstance(instagram_accounts, str):
-            try:
-                instagram_accounts = json.loads(instagram_accounts)
-            except json.JSONDecodeError:
-                instagram_accounts = []
-        instagram_username = credentials.get("INSTAGRAM_USERNAME")
-        if instagram_token:
-            connected_names = [
-                str(account.get("username"))
-                for account in instagram_accounts
-                if isinstance(account, dict) and account.get("username")
-            ]
-            if not connected_names and instagram_username:
-                connected_names = [str(instagram_username)]
-            connected_label = ", ".join(f"@{name}" for name in connected_names) or "professional account"
-            st.markdown(
-                f'<div class="status-on">● Instagram · Connected as {html.escape(connected_label)}</div>',
-                unsafe_allow_html=True,
-            )
-            if st.button("Disconnect Instagram", key="disconnect_instagram"):
-                saved = dict(st.session_state.get("connected_tokens", {}))
-                saved.pop("INSTAGRAM_ACCESS_TOKEN", None)
-                saved.pop("INSTAGRAM_USERNAME", None)
-                saved.pop("INSTAGRAM_ACCOUNT_ID", None)
-                saved.pop("INSTAGRAM_ACCOUNTS", None)
-                st.session_state["connected_tokens"] = saved
-                st.rerun()
+        st.markdown("#### Instagram connection")
+        instagram_ready = bool(credentials.get("META_ACCESS_TOKEN") and credentials.get("IG_BUSINESS_ACCOUNT_ID"))
+        if instagram_ready:
+            st.markdown('<div class="status-on">● Instagram Business Discovery · Ready</div>', unsafe_allow_html=True)
+            st.caption("Search supports eligible public Business/Creator profiles. Personal and private profiles are not available through this API.")
         else:
-            app_id = credentials.get("INSTAGRAM_APP_ID")
-            app_secret = credentials.get("INSTAGRAM_APP_SECRET")
-            config_id = credentials.get("INSTAGRAM_CONFIG_ID")
-            redirect_uri = credentials.get("INSTAGRAM_REDIRECT_URI")
-            if app_id and app_secret and config_id and redirect_uri:
-                state = _make_instagram_state(app_secret, app_id, config_id, redirect_uri)
-                auth_url = "https://www.facebook.com/dialog/oauth?" + urlencode({
-                    "client_id": app_id,
-                    "config_id": config_id,
-                    "redirect_uri": redirect_uri,
-                    "response_type": "code",
-                    "state": state,
-                    "display": "popup",
-                    "prompt": "login",
-                })
-                st.link_button("Connect Instagram account", auth_url, type="primary", use_container_width=True)
-                st.caption("Connect a professional Instagram account and share it with this app. Only profile metadata is used by the checker.")
-            else:
-                st.info("Add the Meta App ID, App Secret, configuration ID, and registered HTTPS redirect URI above to enable Instagram connection.")
+            st.markdown('<div class="status-off">○ Instagram · Not configured</div>', unsafe_allow_html=True)
+            st.info("Add META_ACCESS_TOKEN and IG_BUSINESS_ACCOUNT_ID in Streamlit Cloud → App settings → Secrets. Use a Facebook Login for Business user token with instagram_basic and pages_read_engagement permissions.")
         if credentials.get("META_ACCESS_TOKEN"):
-            st.caption("Meta access token is used for Facebook Pages only. Instagram uses its separate Unified Login connection.")
+            st.caption("Meta access token is used server-side for Instagram Business Discovery and supported Facebook Page lookups.")
 
         statuses = [
-            ("Instagram Profile API", bool(credentials.get("INSTAGRAM_ACCESS_TOKEN"))),
+            ("Instagram Business Discovery", instagram_ready),
             ("Facebook Pages · Meta", bool(credentials.get("META_ACCESS_TOKEN"))),
             ("X API v2", bool(credentials.get("X_BEARER_TOKEN"))),
             ("YouTube Data API", bool(credentials.get("YOUTUBE_API_KEY"))),
@@ -517,13 +521,13 @@ def _credentials_panel(bundle):
                 st.markdown(f'<div class="status-off">○ {html.escape(label)} · Standby / limited</div>', unsafe_allow_html=True)
         with st.expander("OAuth and API access notes"):
             st.markdown("""
-            - **Instagram:** A connected professional account can be checked directly. The app also attempts Meta Business Discovery for other public Business/Creator usernames using profile fields only. Business Discovery requires Meta's Facebook Login for Business API path and the permissions Meta requires for your app; the current `instagram_basic`-only configuration may need a separate approved setup. It cannot look up arbitrary numeric IDs or personal/private accounts. Posts and media are not fetched.
+            - **Instagram:** Business Discovery searches eligible public Business/Creator usernames through Meta's Facebook Login for Business API. Configure a Meta user token and connected professional account ID in Streamlit Secrets. Meta does not provide this lookup for arbitrary private/personal accounts or numeric IDs. Posts and media are not fetched.
             - **Facebook:** the connector supports Pages, not personal profiles.
             - **X / YouTube:** API credentials, quotas, and scopes must be enabled for your developer project.
             - **Reddit:** this app uses OAuth and a descriptive User-Agent.
             - **TikTok / LinkedIn:** official profile APIs do not allow arbitrary public-account lookups from this app.
 
-            The Meta App ID, App Secret, configuration ID, and HTTPS redirect URI must match the Meta App Dashboard. OAuth tokens stay in the current browser session and are cleared when disconnected. Business Discovery errors return UNKNOWN with an API access explanation; the app does not scrape Instagram pages as a fallback.
+            API credentials stay server-side in Streamlit Secrets or environment variables. Business Discovery errors return UNKNOWN with an API access explanation; the app does not scrape Instagram pages as a fallback.
             """)
 
         st.divider()
@@ -543,12 +547,11 @@ def _credentials_panel(bundle):
 
 
 def main():
-    _handle_instagram_oauth_callback()
-    if st.session_state.get("ui_revision") != "account-text-no-presets-v2":
+    if st.session_state.get("ui_revision") != "instagram-profile-lookup-v3":
         for key in ("account_identifier", "manual_result", "last_scan", "lookup_pending", "demo_profile_pending", "run_demo_now"):
             st.session_state.pop(key, None)
-        st.session_state["platform_hint"] = "Auto-detect"
-        st.session_state["ui_revision"] = "account-text-no-presets-v2"
+        st.session_state["platform_hint"] = "Instagram"
+        st.session_state["ui_revision"] = "instagram-profile-lookup-v3"
     bundle = load_model_bundle("profile-text-v2")
     _credentials_panel(bundle)
 
@@ -563,13 +566,17 @@ def main():
     check_tab, batch_tab, about_tab = st.tabs(["Check an account", "Batch CSV scanner", "How it works"])
     with check_tab:
         st.markdown("#### Account lookup")
-        st.caption("Enter a profile URL, username, or account ID. Instagram checks use the connected account or Meta Business Discovery for eligible public Business/Creator usernames. Other numeric IDs and personal/private accounts may be unavailable through Meta's official API.")
+        st.caption("Search a public Instagram username. Meta returns profile data for eligible Business/Creator accounts when the official API is configured. Personal or private profiles may be unavailable.")
 
         with st.form("account_lookup_form"):
             c1, c2 = st.columns([3, 1])
-            target = c1.text_input("Paste Profile URL, @Username, or Account ID", key="account_identifier", placeholder="https://www.instagram.com/username")
             platform_hint = c2.selectbox("Platform", ["Auto-detect"] + PLATFORMS, key="platform_hint")
-            submitted = st.form_submit_button("🔍 Connect & Check Account", type="primary", use_container_width=True)
+            instagram_mode = platform_hint == "Instagram"
+            input_label = "Instagram username" if instagram_mode else "Paste Profile URL, @Username, or Account ID"
+            input_placeholder = "Enter Instagram username (e.g., username)" if instagram_mode else "Profile URL, @Username, or account ID"
+            target = c1.text_input(input_label, key="account_identifier", placeholder=input_placeholder)
+            button_label = "Search Profile" if instagram_mode else "🔍 Connect & Check Account"
+            submitted = st.form_submit_button(button_label, type="primary", use_container_width=True)
 
         request_check = submitted
 
@@ -584,7 +591,8 @@ def main():
                 st.session_state.pop(key, None)
             try:
                 identifier = parse_account_identifier(target, platform_hint)
-                with st.spinner(f"Looking up {identifier['platform']} account through its official API…"):
+                spinner_label = "Searching Instagram profile…" if identifier["platform"] == "Instagram" else f"Looking up {identifier['platform']} account through its official API…"
+                with st.spinner(spinner_label):
                     fetched = SocialConnectors(get_credentials()).lookup(identifier)
                 if fetched.get("ok"):
                     profile = fetched["profile"]
@@ -607,7 +615,10 @@ def main():
 
         if st.session_state.get("lookup_pending"):
             identifier, partial, error = st.session_state["lookup_pending"]
-            st.warning(error)
+            if identifier.get("platform") == "Instagram":
+                st.error(error)
+            else:
+                st.warning(error)
             st.info("Current status: UNKNOWN / LIVE DATA UNAVAILABLE. If you can see this profile, enter its visible header details below to get a screening score.")
             manual_override_form(identifier, partial, bundle)
 
@@ -678,128 +689,11 @@ def main():
         **Important limitation:** The included labels are synthetic examples, not verified social-media accounts. Validation metrics measure performance on generated data only and do not establish accuracy on live accounts. Profile text and counts can be incomplete, ambiguous, or changed by account owners, so the result is a screening aid rather than proof.
         """)
         st.markdown("#### API coverage")
-        st.markdown("Live account lookup is implemented for Instagram professional accounts explicitly shared with this app, Facebook Pages, X, YouTube, and Reddit when valid API credentials and permissions are configured. The Instagram connector cannot search an arbitrary profile ID or handle; the account must authorize and share access. Arbitrary TikTok and LinkedIn profiles, private personal Instagram profiles, and Facebook personal profiles are not available through these official connectors. If live lookup is unavailable, a user can score profile-header details visible to them. The web cannot bypass platform privacy controls.")
+        st.markdown("Live account lookup is implemented for eligible public Instagram Business/Creator profiles through Meta Business Discovery, Facebook Pages, X, YouTube, and Reddit when valid API credentials and permissions are configured. Instagram lookup uses usernames, not arbitrary numeric profile IDs. Arbitrary TikTok and LinkedIn profiles, private/personal Instagram profiles, and Facebook personal profiles are not available through these official connectors. If live lookup is unavailable, a user can score profile-header details visible to them. The web cannot bypass platform privacy controls.")
         st.markdown("The Instagram connector does not request posts or media. It uses fields such as username, name, bio, profile-picture presence, follower/following counts, and media count when Meta returns them for a shared professional account. Post text, captions, and images are never analyzed.")
         st.markdown("#### Run locally / deploy")
         st.code("python -m venv .venv\n.venv\\Scripts\\activate  # Windows\npython -m pip install -r requirements.txt\npython generate_data.py\npython train_model.py\nstreamlit run app.py", language="powershell")
         st.markdown("For Streamlit Community Cloud, push this project folder to GitHub, select `app.py` as the entrypoint, and add API credentials in the app's **Secrets** settings using `.streamlit/secrets.toml.example` as a guide.")
-
-
-def _handle_instagram_oauth_callback():
-    """Complete Meta Unified Login and keep the authorized token in session state."""
-    try:
-        params = st.query_params
-        code = params.get("code")
-        error = params.get("error_description") or params.get("error")
-        if not code and not error:
-            return
-
-        if error:
-            st.session_state["instagram_oauth_message"] = ("error", "Instagram connection was cancelled or denied. You can try again.")
-            st.query_params.clear()
-            return
-
-        received_state = params.get("state")
-        credentials = get_credentials()
-        app_secret = credentials.get("INSTAGRAM_APP_SECRET")
-        state_payload = _read_instagram_state(received_state, app_secret) if received_state and app_secret else None
-        if not state_payload:
-            st.session_state["instagram_oauth_message"] = ("error", "Meta sign-in could not be verified. Start the connection again from the API Hub.")
-            st.query_params.clear()
-            return
-
-        app_id = credentials.get("INSTAGRAM_APP_ID") or state_payload.get("app_id")
-        redirect_uri = credentials.get("INSTAGRAM_REDIRECT_URI") or state_payload.get("redirect_uri")
-        config_id = credentials.get("INSTAGRAM_CONFIG_ID") or state_payload.get("config_id")
-        if not (app_id and app_secret and config_id and redirect_uri):
-            st.session_state["instagram_oauth_message"] = ("error", "Meta app configuration is missing. Add the App ID, App Secret, configuration ID, and HTTPS redirect URI again.")
-            st.query_params.clear()
-            return
-
-        response = requests.get(
-            f"https://graph.facebook.com/{credentials.get('INSTAGRAM_API_VERSION') or 'v27.0'}/oauth/access_token",
-            params={
-                "client_id": app_id,
-                "client_secret": app_secret,
-                "code": str(code),
-            },
-            timeout=20,
-        )
-        response.raise_for_status()
-        token_payload = response.json()
-        token = token_payload.get("access_token")
-        if not token:
-            raise ValueError("Meta did not return an access token.")
-
-        version = credentials.get("INSTAGRAM_API_VERSION") or "v27.0"
-        accounts_response = requests.get(
-            f"https://graph.facebook.com/{version}/me/assigned_instagram_accounts",
-            params={"fields": "id,username", "access_token": token},
-            timeout=20,
-        )
-        accounts_response.raise_for_status()
-        accounts_payload = accounts_response.json()
-        accounts = accounts_payload.get("data") or []
-        accounts = [
-            {"id": str(account["id"]), "username": str(account["username"])}
-            for account in accounts
-            if isinstance(account, dict) and account.get("id") and account.get("username")
-        ]
-        if not accounts:
-            raise ValueError("Meta login succeeded, but no Instagram professional account was shared with this app.")
-
-        connected = dict(st.session_state.get("connected_tokens", {}))
-        connected["INSTAGRAM_ACCESS_TOKEN"] = token
-        connected["INSTAGRAM_ACCOUNTS"] = accounts
-        connected["INSTAGRAM_ACCOUNT_ID"] = accounts[0]["id"]
-        connected["INSTAGRAM_USERNAME"] = accounts[0]["username"]
-        st.session_state["connected_tokens"] = connected
-        if len(accounts) == 1:
-            account_summary = f"@{accounts[0]['username']}"
-        else:
-            account_summary = f"{len(accounts)} Instagram accounts"
-        st.session_state["instagram_oauth_message"] = ("success", f"Instagram connected: {account_summary}.")
-    except (requests.RequestException, ValueError, TypeError):
-        st.session_state["instagram_oauth_message"] = ("error", "Meta sign-in could not be completed. Check the app settings, configuration, and HTTPS redirect URI, then try again.")
-    finally:
-        # Remove the one-time authorization code from the browser address bar.
-        try:
-            st.query_params.clear()
-        except Exception:
-            pass
-
-
-def _make_instagram_state(app_secret: str, app_id: str, config_id: str, redirect_uri: str) -> str:
-    """Sign short-lived OAuth state so the callback can survive a fresh Streamlit session."""
-    payload = json.dumps({
-        "issued_at": int(time.time()),
-        "nonce": secure_random.token_urlsafe(20),
-        "app_id": str(app_id),
-        "config_id": str(config_id),
-        "redirect_uri": str(redirect_uri),
-    }, separators=(",", ":")).encode("utf-8")
-    encoded = base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
-    signature = hmac.new(str(app_secret).encode("utf-8"), encoded.encode("ascii"), hashlib.sha256).hexdigest()
-    return f"{encoded}.{signature}"
-
-
-def _read_instagram_state(state: str, app_secret: str) -> dict | None:
-    """Validate the signed state and its ten-minute lifetime."""
-    try:
-        encoded, signature = str(state).rsplit(".", 1)
-        expected = hmac.new(str(app_secret).encode("utf-8"), encoded.encode("ascii"), hashlib.sha256).hexdigest()
-        if not hmac.compare_digest(signature, expected):
-            return None
-        payload_raw = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))
-        payload = json.loads(payload_raw.decode("utf-8"))
-        issued_at = int(payload.get("issued_at", 0))
-        if issued_at > int(time.time()) or int(time.time()) - issued_at > 600:
-            return None
-        if not payload.get("nonce") or not payload.get("app_id") or not payload.get("config_id") or not payload.get("redirect_uri"):
-            return None
-        return payload
-    except (ValueError, TypeError, UnicodeError, json.JSONDecodeError):
-        return None
 
 
 if __name__ == "__main__":
