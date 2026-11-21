@@ -1,0 +1,154 @@
+"""Meta Login helpers for connecting an Instagram Business Discovery source."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import secrets
+import time
+from urllib.parse import urlencode
+
+import requests
+
+
+class MetaOAuthError(RuntimeError):
+    """Safe-to-display Meta login or account-discovery error."""
+
+
+def _b64(value: bytes) -> str:
+    return base64.urlsafe_b64encode(value).decode("ascii").rstrip("=")
+
+
+def create_state(app_secret: str, session_nonce: str) -> str:
+    payload = _b64(json.dumps({"exp": int(time.time()) + 600, "nonce": session_nonce}).encode())
+    signature = hmac.new(app_secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
+    return f"meta.{payload}.{signature}"
+
+
+def verify_state(state: str, app_secret: str, expected_nonce: str) -> bool:
+    try:
+        prefix, payload, signature = state.split(".", 2)
+        if prefix != "meta":
+            return False
+        expected = hmac.new(app_secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(signature, expected):
+            return False
+        decoded = base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))
+        data = json.loads(decoded)
+        return int(data.get("exp", 0)) >= int(time.time()) and hmac.compare_digest(
+            str(data.get("nonce", "")), expected_nonce
+        )
+    except (ValueError, TypeError, json.JSONDecodeError):
+        return False
+
+
+def authorization_url(
+    app_id: str,
+    app_secret: str,
+    redirect_uri: str,
+    session_nonce: str,
+    api_version: str = "v27.0",
+) -> str:
+    params = {
+        "client_id": app_id,
+        "redirect_uri": redirect_uri,
+        "response_type": "code",
+        "scope": "instagram_basic,instagram_manage_insights,pages_read_engagement,pages_show_list",
+        "state": create_state(app_secret, session_nonce),
+    }
+    return f"https://www.facebook.com/{api_version}/dialog/oauth?{urlencode(params)}"
+
+
+def _request_json(method: str, url: str, *, params: dict, message: str) -> dict:
+    try:
+        response = requests.request(method, url, params=params, timeout=25)
+        payload = response.json()
+    except (requests.RequestException, ValueError) as exc:
+        raise MetaOAuthError(message) from exc
+    if not response.ok or not isinstance(payload, dict) or payload.get("error"):
+        raise MetaOAuthError(message)
+    return payload
+
+
+def complete_login(
+    code: str,
+    app_id: str,
+    app_secret: str,
+    redirect_uri: str,
+    source_username: str,
+    api_version: str = "v27.0",
+) -> dict:
+    """Exchange OAuth code and find the source Instagram account linked to a Page."""
+    token_payload = _request_json(
+        "GET",
+        f"https://graph.facebook.com/{api_version}/oauth/access_token",
+        params={
+            "client_id": app_id,
+            "client_secret": app_secret,
+            "redirect_uri": redirect_uri,
+            "code": code,
+        },
+        message="Meta sign-in failed. Check the app ID, app secret, redirect URL, and Facebook Login settings.",
+    )
+    short_token = token_payload.get("access_token")
+    if not short_token:
+        raise MetaOAuthError("Meta did not return an access token. Please connect again.")
+
+    # Keep a long-lived user token in this Streamlit session, never in source code.
+    long_payload = _request_json(
+        "GET",
+        f"https://graph.facebook.com/{api_version}/oauth/access_token",
+        params={
+            "grant_type": "fb_exchange_token",
+            "client_id": app_id,
+            "client_secret": app_secret,
+            "fb_exchange_token": short_token,
+        },
+        message="Meta sign-in worked, but the secure token exchange failed. Please connect again.",
+    )
+    user_token = long_payload.get("access_token") or short_token
+
+    target = source_username.strip().lstrip("@").casefold()
+    next_url = f"https://graph.facebook.com/{api_version}/me/accounts"
+    params = {
+        "fields": "id,name,instagram_business_account{id,username}",
+        "limit": 100,
+        "access_token": user_token,
+    }
+    found = None
+    for _ in range(10):
+        pages_payload = _request_json(
+            "GET",
+            next_url,
+            params=params,
+            message="Meta connected, but the app could not list Pages. Approve Page list access and connect the Page linked to your Instagram professional account.",
+        )
+        for page in pages_payload.get("data", []):
+            if not isinstance(page, dict):
+                continue
+            instagram = page.get("instagram_business_account") or {}
+            username = str(instagram.get("username") or "").strip().lstrip("@")
+            if username.casefold() == target and instagram.get("id"):
+                found = {
+                    "page_id": str(page.get("id") or ""),
+                    "page_name": str(page.get("name") or ""),
+                    "account_id": str(instagram["id"]),
+                    "username": username,
+                }
+                break
+        if found:
+            break
+        next_url = (pages_payload.get("paging") or {}).get("next")
+        if not next_url:
+            break
+        params = {}
+
+    if not found:
+        raise MetaOAuthError(
+            f"Meta login succeeded, but @{source_username.lstrip('@')} was not found as a professional Instagram account linked to one of your Facebook Pages. Convert it to Business/Creator and link its Page, then reconnect."
+        )
+    found["token"] = user_token
+    found["expires_in"] = long_payload.get("expires_in")
+    return found
