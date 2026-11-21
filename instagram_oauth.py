@@ -138,7 +138,10 @@ def complete_login(code: str, app_id: str, app_secret: str, redirect_uri: str, a
             "is_private": None,
             "account_age_days": None,
             "profile_picture_url": profile.get("profile_picture_url"),
+            "website_url": profile.get("website"),
             "profile_url": f"https://www.instagram.com/{profile['username']}/",
+            "lookup_source_username": str(profile["username"]),
+            "lookup_method": "connected_profile",
             "activity": {"status": "not_requested", "note": "Profile metadata only; no posts or media were fetched."},
         },
     }

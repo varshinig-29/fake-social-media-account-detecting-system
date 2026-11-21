@@ -27,6 +27,7 @@ MODEL_PATH = APP_DIR / "models" / "fake_detector_pipeline.pkl"
 DATA_PATH = APP_DIR / "data" / "social_accounts.csv"
 APP_NAME = "Fake Social Media Account Detecting System"
 APP_PUBLIC_URL = "https://fake-social-media-account-detecting-system.streamlit.app/"
+INSTAGRAM_SEARCH_SOURCE_USERNAME = "__hari__charan__10"
 
 st.set_page_config(page_title=APP_NAME, page_icon="🛡️", layout="wide")
 
@@ -128,7 +129,7 @@ def get_credentials() -> dict:
     names = [
         "META_ACCESS_TOKEN", "IG_BUSINESS_ACCOUNT_ID", "IG_BUSINESS_USERNAME", "META_API_VERSION",
         "INSTAGRAM_API_VERSION", "INSTAGRAM_ACCESS_TOKEN", "INSTAGRAM_USERNAME",
-        "INSTAGRAM_ACCOUNT_ID", "INSTAGRAM_ACCOUNTS",
+        "INSTAGRAM_ACCOUNT_ID", "INSTAGRAM_ACCOUNTS", "INSTAGRAM_SEARCH_SOURCE_USERNAME",
         "X_BEARER_TOKEN", "YOUTUBE_API_KEY", "REDDIT_ACCESS_TOKEN", "REDDIT_USER_AGENT",
     ]
     saved = st.session_state.get("connected_tokens", {})
@@ -403,7 +404,9 @@ def render_instagram_profile_card(profile: dict):
     bio = str(profile.get("bio_text") or "No bio returned by Instagram.")
     profile_url = str(profile.get("profile_url") or f"https://www.instagram.com/{username}/")
     image_url = str(profile.get("profile_picture_url") or "")
+    website_url = str(profile.get("website_url") or "").strip()
     image_is_https = urlparse(image_url).scheme == "https"
+    website_scheme = urlparse(website_url).scheme.lower()
     if image_is_https:
         avatar_html = f'<img class="ig-avatar" src="{html.escape(image_url, quote=True)}" alt="Instagram profile picture">'
     else:
@@ -419,6 +422,30 @@ def render_instagram_profile_card(profile: dict):
         f'<div class="ig-stat-label">{html.escape(label)}</div></div>'
         for label, value in stats
     )
+    website_html = ""
+    if website_url and website_scheme in {"http", "https"}:
+        website_html = (
+            '<div class="small-note">Website: '
+            f'<a class="ig-profile-link" href="{html.escape(website_url, quote=True)}" target="_blank" rel="noopener noreferrer">'
+            f'{html.escape(website_url)}</a></div>'
+        )
+    source_username = str(profile.get("lookup_source_username") or "").strip().lstrip("@")
+    lookup_method = str(profile.get("lookup_method") or "")
+    if lookup_method == "business_discovery" and source_username:
+        source_note = f"Searched through connected @{source_username} using Meta Business Discovery."
+    elif source_username:
+        source_note = f"Profile read from the connected Instagram account @{source_username}."
+    else:
+        source_note = "Profile fields returned by Instagram's official API."
+    field_map = [
+        ("Username", "username"), ("Name", "display_name"), ("Bio", "bio_text"),
+        ("Website", "website_url"), ("Profile picture", "profile_picture_url"),
+        ("Followers", "followers_count"), ("Following", "following_count"), ("Post count", "posts_count"),
+    ]
+    received_fields = [
+        label for label, key in field_map
+        if profile.get(key) is not None and not (isinstance(profile.get(key), str) and not profile.get(key).strip())
+    ]
     st.markdown(
         '<div class="ig-profile-card">'
         '<div class="ig-profile-head">'
@@ -426,10 +453,13 @@ def render_instagram_profile_card(profile: dict):
         f'<div class="ig-full-name">{html.escape(full_name)}</div></div></div>'
         f'<div class="ig-bio">{html.escape(bio)}</div>'
         f'<div class="ig-profile-stats">{stats_html}</div>'
+        f'{website_html}'
         f'<a class="ig-profile-link" href="{html.escape(profile_url, quote=True)}" target="_blank" rel="noopener noreferrer">View profile on Instagram ↗</a>'
         '</div>',
         unsafe_allow_html=True,
     )
+    st.caption(source_note)
+    st.caption("Data returned: " + (", ".join(received_fields) if received_fields else "No profile fields were returned."))
 
 
 def render_result(result: dict, source: str, bundle: dict):
@@ -589,10 +619,14 @@ def _credentials_panel(bundle):
         )
         if instagram_discovery_ready:
             st.markdown('<div class="status-on">● Instagram Business Discovery · Ready</div>', unsafe_allow_html=True)
-            st.caption("Search supports eligible public Business/Creator profiles. Personal and private profiles are not available through this API.")
+            source_username = credentials.get("IG_BUSINESS_USERNAME") or credentials.get("INSTAGRAM_USERNAME")
+            if source_username:
+                st.caption(f"Search requests run through connected @{source_username}. Eligible public Business/Creator profiles only; personal/private profiles are unavailable.")
+            else:
+                st.caption("Search supports eligible public Business/Creator profiles. Configure the connected source username so the page can show which account performs lookups.")
         elif instagram_self_ready:
             st.markdown(f'<div class="status-on">● Instagram · Connected as @{html.escape(str(credentials.get("INSTAGRAM_USERNAME")))}</div>', unsafe_allow_html=True)
-            st.caption("This connection can read only the authorized professional account. It cannot search other Instagram accounts.")
+            st.caption("Instagram Login can read only the authorized professional account. Searching other accounts needs Meta Business Discovery access.")
             if st.button("Disconnect this session", key="disconnect_instagram_session", use_container_width=True):
                 saved = dict(st.session_state.get("connected_tokens", {}))
                 for key in ("INSTAGRAM_ACCESS_TOKEN", "INSTAGRAM_ACCOUNT_ID", "INSTAGRAM_USERNAME"):
@@ -602,8 +636,8 @@ def _credentials_panel(bundle):
                 st.rerun()
         elif oauth_link:
             st.markdown('<div class="status-off">○ Instagram · Ready to connect</div>', unsafe_allow_html=True)
-            st.caption("Sign in with the Instagram account you want the app to check. Only its authorized profile is read.")
-            st.link_button("Connect Instagram account", oauth_link, use_container_width=True)
+            st.caption("Sign in with your source account to read its own profile. To search other accounts through it, Business Discovery access is also required.")
+            st.link_button("Connect source Instagram account", oauth_link, use_container_width=True)
         else:
             st.markdown('<div class="status-off">○ Instagram · Not configured</div>', unsafe_allow_html=True)
             st.info("Instagram sign-in can be connected from this web page once the app's private OAuth settings are configured. Instagram API sign-in supports eligible Business/Creator accounts. To search other public professional profiles, Meta Business Discovery access is required.")
@@ -626,7 +660,7 @@ def _credentials_panel(bundle):
                 st.markdown(f'<div class="status-off">○ {html.escape(label)} · Standby / limited</div>', unsafe_allow_html=True)
         with st.expander("OAuth and API access notes"):
             st.markdown("""
-            - **Instagram:** The page's Connect button uses Instagram Business Login to read the professional account that signs in. Business Discovery can search other eligible public Business/Creator usernames when configured. Neither method can read private/personal profiles through this app. Posts and media are not fetched.
+            - **Instagram:** Sign-in reads the connected professional account. Searches for other accounts run through that source using Meta Business Discovery when configured. Instagram Login by itself cannot search other accounts. Only eligible public Business/Creator usernames are supported; private/personal accounts are unavailable. This app requests profile fields only and does not fetch posts, captions, or images.
             - **Facebook:** the connector supports Pages, not personal profiles.
             - **X / YouTube:** API credentials, quotas, and scopes must be enabled for your developer project.
             - **Reddit:** this app uses OAuth and a descriptive User-Agent.
@@ -677,20 +711,36 @@ def main():
     check_tab, batch_tab, about_tab = st.tabs(["Check an account", "Batch CSV scanner", "How it works"])
     with check_tab:
         st.markdown("#### Account lookup")
-        st.caption("The search starts with @__hari__charan__10. Connect that Instagram professional account here to load its profile details and score. Edit the username to search another eligible public Business/Creator profile through Business Discovery.")
+        st.caption(f"Search source: @{INSTAGRAM_SEARCH_SOURCE_USERNAME}. Enter a target username; the lookup runs through this account for eligible public Business/Creator profiles when Meta Business Discovery is configured.")
         auth_link = _instagram_authorization_link()
         credentials = get_credentials()
+        discovery_ready = bool(credentials.get("META_ACCESS_TOKEN") and credentials.get("IG_BUSINESS_ACCOUNT_ID"))
+        discovery_source = credentials.get("IG_BUSINESS_USERNAME") or credentials.get("INSTAGRAM_USERNAME")
+        if discovery_ready and discovery_source and str(discovery_source).lstrip("@").casefold() == INSTAGRAM_SEARCH_SOURCE_USERNAME.casefold():
+            st.success(f"Search source connected as @{INSTAGRAM_SEARCH_SOURCE_USERNAME}. Eligible public Business/Creator targets can be searched through this account.")
+        elif discovery_ready:
+            configured_name = str(discovery_source or "not identified").lstrip("@")
+            st.warning(f"Meta Business Discovery is configured for @{configured_name}, but this web app is set to use @{INSTAGRAM_SEARCH_SOURCE_USERNAME}. Connect the correct source account before searching.")
+        else:
+            st.info(f"To search other accounts through @{INSTAGRAM_SEARCH_SOURCE_USERNAME}, Meta Business Discovery must be enabled for this professional account and its linked Facebook Page. Instagram Login alone reads only the account that signed in.")
         instagram_self_ready = bool(
             credentials.get("INSTAGRAM_ACCESS_TOKEN")
             and credentials.get("INSTAGRAM_ACCOUNT_ID")
             and credentials.get("INSTAGRAM_USERNAME")
         )
         if instagram_self_ready:
-            st.success(f"Instagram connected as @{credentials['INSTAGRAM_USERNAME']}. Search this same account to load its profile and score.")
+            st.success(f"Instagram profile connected as @{credentials['INSTAGRAM_USERNAME']}. Its own profile can be read; other-account searches require Business Discovery through @{INSTAGRAM_SEARCH_SOURCE_USERNAME}.")
         elif auth_link:
-            st.link_button("Connect Instagram account", auth_link, use_container_width=True)
+            st.link_button("Connect source Instagram account", auth_link, use_container_width=True)
         else:
             st.info("Instagram sign-in is not ready yet. The app owner must configure the private Instagram OAuth settings once; after that, account connection and search happen here. Never enter your Instagram password into this app.")
+
+        with st.expander("What Instagram data can this search return?"):
+            st.markdown(f"""
+            Searches use **@{INSTAGRAM_SEARCH_SOURCE_USERNAME}** as the connected source. For another account, Meta Business Discovery can return the target's **username, profile name, bio, website, profile picture, follower count, and total post/media count** when available. Following count may be unavailable for a searched account; the page will show missing values as unavailable.
+
+            The screening score uses the available **username/name/bio patterns, follower/following counts, post count, profile-picture presence, and website presence**. Account age, verification, private status, and post content are not obtained for this lookup. Instagram must allow the request; only eligible public Business/Creator target accounts are searchable. The app does not fetch posts, captions, or images.
+            """)
 
         oauth_notice = st.session_state.pop("instagram_oauth_notice", None)
         if oauth_notice:
@@ -818,8 +868,8 @@ def main():
         **Important limitation:** The included labels are synthetic examples, not verified social-media accounts. Validation metrics measure performance on generated data only and do not establish accuracy on live accounts. Profile text and counts can be incomplete, ambiguous, or changed by account owners, so the result is a screening aid rather than proof.
         """)
         st.markdown("#### API coverage")
-        st.markdown("Live account lookup is implemented for an Instagram Business/Creator profile that signs into this app, and for other eligible public Instagram Business/Creator profiles through Meta Business Discovery. Facebook Pages, X, YouTube, and Reddit also have limited live lookups when credentials and permissions are configured. Instagram Login reads only the account that authorized the app; searching other profiles requires Business Discovery. Private/personal Instagram profiles and Facebook personal profiles are not available through these official connectors. If live lookup is unavailable, a user can score profile-header details visible to them. The web cannot bypass platform privacy controls.")
-        st.markdown("The Instagram connector does not request posts or media. It uses fields such as username, name, bio, profile-picture presence, follower/following counts, and media count when Meta returns them for a shared professional account. Post text, captions, and images are never analyzed.")
+        st.markdown(f"Live Instagram searches use @{INSTAGRAM_SEARCH_SOURCE_USERNAME} as the source account through Meta Business Discovery. Instagram Login by itself reads only the account that signed in. Business Discovery supports eligible public Business/Creator target usernames, not private/personal profiles or arbitrary numeric IDs. Facebook Pages, X, YouTube, and Reddit also have limited live lookups when credentials and permissions are configured. If live lookup is unavailable, a user can score profile-header details visible to them. The web cannot bypass platform privacy controls.")
+        st.markdown("For a searched Instagram target, the page requests username, profile name, bio, website, profile picture, follower/following counts, and total media count. Meta may omit some fields; the result card lists what was returned and keeps missing values unavailable. The score uses available profile text and counts. Account age, verification status, privacy status, posts, captions, and images are not analyzed.")
         st.markdown("#### Run locally / deploy")
         st.code("python -m venv .venv\n.venv\\Scripts\\activate  # Windows\npython -m pip install -r requirements.txt\npython generate_data.py\npython train_model.py\nstreamlit run app.py", language="powershell")
         st.markdown("For Streamlit Community Cloud, push this project folder to GitHub, select `app.py` as the entrypoint, and add API credentials in the app's **Secrets** settings using `.streamlit/secrets.toml.example` as a guide.")

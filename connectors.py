@@ -278,6 +278,8 @@ class SocialConnectors:
             )
         version = self.credentials.get("META_API_VERSION") or self.credentials.get("INSTAGRAM_API_VERSION", "v27.0")
         fields = "id,username,name,biography,followers_count,follows_count,media_count,profile_picture_url,website"
+        lookup_method = "connected_profile"
+        lookup_source_username = None
         if matching_account:
             # Instagram Login is scoped to the account that authorized it. Use
             # that token only when the requested target is that exact account.
@@ -300,6 +302,7 @@ class SocialConnectors:
                 raise RuntimeError(
                     "Instagram Login can read only the account that authorized it. Connect the searched account, or configure Business Discovery to search another eligible public Business/Creator profile."
                 )
+            lookup_source_username = str(matching_account.get("username") or own_username or target).lstrip("@")
             url = f"https://{host}/{version}/{matching_account['id']}"
             payload = self._request_json(url, params={"fields": fields, "access_token": token})
             if isinstance(payload.get("data"), list):
@@ -315,28 +318,43 @@ class SocialConnectors:
                     "Instagram Login can read only the connected account. To search another public professional profile, Business Discovery must be configured."
                 )
             token = meta_token
+            expected_source = str(
+                self.credentials.get("INSTAGRAM_SEARCH_SOURCE_USERNAME") or "__hari__charan__10"
+            ).strip().lstrip("@")
             requester = next(
-                (account for account in accounts if isinstance(account, dict) and account.get("id")),
+                (
+                    account for account in accounts
+                    if isinstance(account, dict)
+                    and account.get("id")
+                    and str(account.get("username", "")).lstrip("@").casefold() == expected_source.casefold()
+                ),
                 None,
             )
             if configured_account_id:
+                configured_username = (
+                    self.credentials.get("IG_BUSINESS_USERNAME")
+                    or self.credentials.get("INSTAGRAM_USERNAME")
+                    or (requester.get("username") if requester else "")
+                )
                 requester = {
                     "id": str(configured_account_id),
-                    "username": self.credentials.get("IG_BUSINESS_USERNAME") or "connected professional account",
+                    "username": configured_username,
                 }
             if requester is None:
-                fallback_id = self.credentials.get("INSTAGRAM_ACCOUNT_ID")
-                fallback_username = self.credentials.get("INSTAGRAM_USERNAME")
-                if fallback_id:
-                    requester = {"id": str(fallback_id), "username": fallback_username or "connected account"}
-            if requester is None:
-                if instagram_token and not meta_token:
-                    raise RuntimeError(
-                        "This Instagram Login token can read the account that authorized it. To search other public professional usernames, configure META_ACCESS_TOKEN and IG_BUSINESS_ACCOUNT_ID for Meta Business Discovery."
-                    )
                 raise RuntimeError(
-                    "Instagram lookup needs a connected professional account ID. Add IG_BUSINESS_ACCOUNT_ID in Streamlit Secrets."
+                    f"Business Discovery needs the Facebook Login for Business token and source account ID for @{expected_source}. Configure META_ACCESS_TOKEN, IG_BUSINESS_ACCOUNT_ID, and IG_BUSINESS_USERNAME in Streamlit Secrets. Instagram Login alone cannot search other accounts."
                 )
+            source_username = str(requester.get("username") or "").strip().lstrip("@")
+            if not source_username:
+                raise RuntimeError(
+                    f"Meta Business Discovery has no source username configured. Set IG_BUSINESS_USERNAME to @{expected_source} so the page can verify which account performs searches."
+                )
+            if source_username.casefold() != expected_source.casefold():
+                raise RuntimeError(
+                    f"The connected search source is @{source_username}, but this app is set to search through @{expected_source}. Connect the requested source account first."
+                )
+            lookup_source_username = source_username
+            lookup_method = "business_discovery"
             discovery_fields = "username,name,biography,followers_count,follows_count,media_count,profile_picture_url,website"
             expression = f"business_discovery.username({target}){{{discovery_fields}}}"
             url = f"https://graph.facebook.com/{version}/{requester['id']}"
@@ -408,7 +426,10 @@ class SocialConnectors:
             bio_length=len(bio), has_external_url=int(bool(data.get("website"))),
         )
         result["profile_picture_url"] = data.get("profile_picture_url")
+        result["website_url"] = data.get("website")
         result["profile_url"] = f"https://www.instagram.com/{connected_username}/"
+        result["lookup_source_username"] = lookup_source_username
+        result["lookup_method"] = lookup_method
         result["activity"] = {"status": "not_requested", "note": "Instagram screening uses profile metadata only; no posts, captions, or media were fetched."}
         return result
 
