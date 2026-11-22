@@ -88,6 +88,8 @@ st.markdown(
     div.stButton > button { border-radius:10px; border:1px solid rgba(56,189,248,.30); background:rgba(11,19,36,.92); color:#CDEEFF; }
     div.stButton > button:hover { border-color:#00F0FF; color:#00F0FF; box-shadow:0 0 16px rgba(0,240,255,.14); }
     div.stButton > button[kind="primary"] { background:linear-gradient(90deg,rgba(8,145,178,.34),rgba(91,33,182,.32)); border:1px solid rgba(0,240,255,.48); }
+    a.same-tab-oauth-link { display:block; box-sizing:border-box; width:100%; padding:.5rem 1rem; border:1px solid rgba(56,189,248,.30); border-radius:10px; background:rgba(11,19,36,.92); color:#CDEEFF!important; text-align:center; text-decoration:none!important; }
+    a.same-tab-oauth-link:hover { border-color:#00F0FF; color:#00F0FF!important; box-shadow:0 0 16px rgba(0,240,255,.14); }
     div[data-testid="stForm"] { border:1px solid rgba(56,189,248,.20); border-radius:14px; background:rgba(13,20,38,.46); padding:16px; }
     [data-testid="stTabs"] button { color:#9FB2CA; }
     [data-testid="stTabs"] button[aria-selected="true"] { color:#00F0FF; }
@@ -167,6 +169,16 @@ def _meta_business_authorization_link() -> str | None:
         str(settings["redirect_uri"]),
         str(session_nonce),
         str(settings["api_version"]),
+    )
+
+
+def _same_tab_oauth_button(label: str, url: str) -> None:
+    """Start OAuth in this tab so the callback status replaces this page."""
+    safe_label = html.escape(label)
+    safe_url = html.escape(url, quote=True)
+    st.markdown(
+        f'<a class="same-tab-oauth-link" href="{safe_url}" target="_self" role="button">{safe_label}</a>',
+        unsafe_allow_html=True,
     )
 
 
@@ -727,13 +739,13 @@ def _credentials_panel(bundle):
         if not instagram_discovery_ready:
             st.markdown('<div class="status-off">○ Instagram Business Discovery · Not connected</div>', unsafe_allow_html=True)
             if meta_login_link:
-                st.caption("Meta opens a new tab. Approve access, then use the app tab Meta returns to; do not refresh it. The app will find the professional Instagram account linked to one of your Pages.")
-                st.link_button("Connect Meta account for profile search", meta_login_link, use_container_width=True)
+                st.caption("Meta will return to this tab after approval. Wait for the Connected status; the app will find the professional Instagram account linked to one of your Pages.")
+                _same_tab_oauth_button("Connect Meta account for profile search", meta_login_link)
             else:
                 st.info("For in-page Meta sign-in, the app owner must add META_APP_ID and META_APP_SECRET to Streamlit Secrets and enable Facebook Login for Business. Never enter your Instagram password here or in chat.")
         if oauth_link and not instagram_self_ready:
             st.caption("Optional: Instagram Login reads only the account that signs in; it cannot search other profiles.")
-            st.link_button("Connect own Instagram profile", oauth_link, use_container_width=True)
+            _same_tab_oauth_button("Connect own Instagram profile", oauth_link)
         if credentials.get("META_ACCESS_TOKEN"):
             st.caption("Meta access token is used server-side for Instagram Business Discovery and supported Facebook Page lookups.")
 
@@ -827,13 +839,13 @@ def main():
             st.success(f"Instagram profile connected as @{credentials['INSTAGRAM_USERNAME']}. Its own profile can be read; other-account searches require Business Discovery through @{INSTAGRAM_SEARCH_SOURCE_USERNAME}.")
         if not discovery_ready:
             if meta_login_link:
-                st.caption("Meta opens a new tab to request Page and Instagram access. After approval, use the app tab Meta returns to; do not refresh it. This app reads profile fields only; it does not fetch posts or insights.")
-                st.link_button("Connect Meta account to search profiles", meta_login_link, use_container_width=True)
+                st.caption("Meta will return to this tab after approval. Wait for the Connected status. This app reads profile fields only; it does not fetch posts or insights.")
+                _same_tab_oauth_button("Connect Meta account to search profiles", meta_login_link)
             else:
                 st.info("To connect your source account here, the app owner must add META_APP_ID and META_APP_SECRET to Streamlit Secrets and enable Facebook Login for Business. Never enter your Instagram password here.")
         if auth_link and not instagram_self_ready:
             st.caption("Optional: Instagram Login connects only its own profile. It cannot search other accounts.")
-            st.link_button("Connect own Instagram profile", auth_link, use_container_width=True)
+            _same_tab_oauth_button("Connect own Instagram profile", auth_link)
 
         with st.expander("What Instagram data can this search return?"):
             st.markdown(f"""
