@@ -791,6 +791,20 @@ def _credentials_panel(bundle):
 
 
 def main():
+    page = str(st.query_params.get("page", "") or "").strip().casefold()
+    if page == "privacy":
+        st.title("Privacy Policy")
+        st.caption("Fake Social Media Account Detecting System · Last updated 22 November 2026")
+        st.markdown((APP_DIR / "PRIVACY_POLICY.md").read_text(encoding="utf-8"))
+        st.markdown(f"[Return to the account checker]({APP_PUBLIC_URL})")
+        return
+    if page == "data-deletion":
+        st.title("Data Deletion Instructions")
+        st.caption("Fake Social Media Account Detecting System")
+        st.markdown((APP_DIR / "DATA_DELETION.md").read_text(encoding="utf-8"))
+        st.markdown(f"[Return to the account checker]({APP_PUBLIC_URL})")
+        return
+
     if st.session_state.get("ui_revision") != "instagram-profile-lookup-v5":
         for key in ("account_identifier", "manual_result", "last_scan", "lookup_pending", "demo_profile_pending", "run_demo_now"):
             st.session_state.pop(key, None)
