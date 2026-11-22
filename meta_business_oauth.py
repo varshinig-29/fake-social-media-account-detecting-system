@@ -32,7 +32,9 @@ def create_state(app_secret: str, session_nonce: str) -> str:
     return f"meta.{payload}.{signature}"
 
 
-def verify_state(state: str, app_secret: str, expected_nonce: str) -> bool:
+def verify_state(state: str, app_secret: str, expected_nonce: str | None = None) -> bool:
+    if expected_nonce is None:
+        return consume_pending_state(state, app_secret)
     try:
         prefix, payload, signature = state.split(".", 2)
         if prefix != "meta":
