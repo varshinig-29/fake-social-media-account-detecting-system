@@ -177,7 +177,7 @@ def _same_tab_oauth_button(label: str, url: str) -> None:
     safe_label = html.escape(label)
     safe_url = html.escape(url, quote=True)
     st.markdown(
-        f'<a class="same-tab-oauth-link" href="{safe_url}" target="_self" role="button">{safe_label}</a>',
+        f'<a class="same-tab-oauth-link" href="{safe_url}" target="_top" role="button">{safe_label}</a>',
         unsafe_allow_html=True,
     )
 
