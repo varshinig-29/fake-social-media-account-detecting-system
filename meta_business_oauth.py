@@ -107,9 +107,39 @@ def _request_json(method: str, url: str, *, params: dict, message: str) -> dict:
     try:
         response = requests.request(method, url, params=params, timeout=25)
         payload = response.json()
-    except (requests.RequestException, ValueError) as exc:
-        raise MetaOAuthError(message) from exc
+    except requests.RequestException as exc:
+        raise MetaOAuthError(
+            "The app could not reach Meta during sign-in. Try again; if it repeats, check Streamlit Cloud network access."
+        ) from exc
+    except ValueError as exc:
+        raise MetaOAuthError("Meta returned an unreadable sign-in response. Please connect again.") from exc
     if not response.ok or not isinstance(payload, dict) or payload.get("error"):
+        error = payload.get("error") if isinstance(payload, dict) else None
+        if isinstance(error, dict):
+            # Meta's error response does not include the app secret or OAuth code.
+            # Show only the public error identifiers, never request parameters.
+            code = error.get("code")
+            subcode = error.get("error_subcode")
+            trace = error.get("fbtrace_id")
+            details = []
+            if code is not None:
+                details.append(f"Meta code {code}")
+            if subcode is not None:
+                details.append(f"subcode {subcode}")
+            if trace:
+                details.append(f"reference {str(trace)[:48]}")
+
+            if str(code) == "100" and str(subcode) == "36008":
+                hint = "The redirect URL does not match. Set META_REDIRECT_URI to https://fake-social-media-account-detecting-system.streamlit.app/ and register that exact URL in Meta."
+            elif str(code) in {"101", "102"}:
+                hint = "Check that META_APP_ID and META_APP_SECRET belong to the same Meta app."
+            elif str(code) == "190":
+                hint = "The login code expired or was already used. Start a new connection."
+            else:
+                hint = "Check that the Meta app ID and secret match, and that the exact redirect URL is registered."
+
+            suffix = f" ({', '.join(details)})" if details else ""
+            raise MetaOAuthError(f"{message}{suffix} {hint}")
         raise MetaOAuthError(message)
     return payload
 
