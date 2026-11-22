@@ -185,7 +185,9 @@ def complete_login(
     target = source_username.strip().lstrip("@").casefold()
     next_url = f"https://graph.facebook.com/{api_version}/me/accounts"
     params = {
-        "fields": "id,name,instagram_business_account{id,username}",
+        # Meta exposes separate fields for accounts linked during business
+        # conversion and accounts connected later through Page settings.
+        "fields": "id,name,instagram_business_account{id,username},connected_instagram_account{id,username}",
         "limit": 100,
         "access_token": user_token,
     }
@@ -200,15 +202,23 @@ def complete_login(
         for page in pages_payload.get("data", []):
             if not isinstance(page, dict):
                 continue
-            instagram = page.get("instagram_business_account") or {}
-            username = str(instagram.get("username") or "").strip().lstrip("@")
-            if username.casefold() == target and instagram.get("id"):
-                found = {
-                    "page_id": str(page.get("id") or ""),
-                    "page_name": str(page.get("name") or ""),
-                    "account_id": str(instagram["id"]),
-                    "username": username,
-                }
+            linked_accounts = (
+                page.get("instagram_business_account"),
+                page.get("connected_instagram_account"),
+            )
+            for instagram in linked_accounts:
+                if not isinstance(instagram, dict):
+                    continue
+                username = str(instagram.get("username") or "").strip().lstrip("@")
+                if username.casefold() == target and instagram.get("id"):
+                    found = {
+                        "page_id": str(page.get("id") or ""),
+                        "page_name": str(page.get("name") or ""),
+                        "account_id": str(instagram["id"]),
+                        "username": username,
+                    }
+                    break
+            if found:
                 break
         if found:
             break
@@ -219,7 +229,7 @@ def complete_login(
 
     if not found:
         raise MetaOAuthError(
-            f"Meta login succeeded, but @{source_username.lstrip('@')} was not found as a professional Instagram account linked to one of your Facebook Pages. Convert it to Business/Creator and link its Page, then reconnect."
+            f"Meta login succeeded, but this Facebook login could not find @{source_username.lstrip('@')} on an approved Page. Check that you selected the Facebook Page linked to this Instagram account, that this Facebook profile has access to that Page, and that the Instagram account is Business/Creator; then reconnect."
         )
     found["token"] = user_token
     found["expires_in"] = long_payload.get("expires_in")
