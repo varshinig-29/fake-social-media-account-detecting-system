@@ -1002,4 +1002,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    st.navigation([st.Page(main, title=APP_NAME, default=True, visibility="hidden"), st.Page("pages/privacy.py", title="Privacy Policy", url_path="privacy", visibility="hidden"), st.Page("pages/data_deletion.py", title="Data Deletion Instructions", url_path="data-deletion", visibility="hidden")], position="hidden").run()
