@@ -19,7 +19,7 @@ from dotenv import load_dotenv
 from connectors import PLATFORMS, SocialConnectors, parse_account_identifier
 from generate_data import generate_dataset
 from instagram_oauth import InstagramOAuthError, authorization_url, complete_login, verify_state
-from meta_business_oauth import MetaOAuthError, authorization_url as meta_authorization_url, complete_login as complete_meta_login, verify_state as verify_meta_state
+from meta_business_oauth import MetaOAuthError, authorization_url as meta_authorization_url, complete_login as complete_meta_login, consume_pending_state as consume_meta_state
 from train_model import MODEL_FEATURES, engineer_features, train_and_save_model
 
 
@@ -183,8 +183,7 @@ def _handle_meta_business_oauth_callback():
     try:
         if not settings["app_id"] or not settings["app_secret"]:
             raise MetaOAuthError("Meta sign-in is not configured. Add META_APP_ID and META_APP_SECRET to Streamlit Secrets.")
-        session_nonce = str(st.session_state.get("meta_oauth_nonce", ""))
-        if not session_nonce or not verify_meta_state(state, str(settings["app_secret"]), session_nonce):
+        if not consume_meta_state(state, str(settings["app_secret"])):
             raise MetaOAuthError("Meta sign-in expired or could not be verified. Please connect again.")
         if provider_error or not code:
             raise MetaOAuthError("Meta sign-in was cancelled or denied. You can try connecting again.")
@@ -728,7 +727,7 @@ def _credentials_panel(bundle):
         if not instagram_discovery_ready:
             st.markdown('<div class="status-off">○ Instagram Business Discovery · Not connected</div>', unsafe_allow_html=True)
             if meta_login_link:
-                st.caption("Sign in with Facebook/Meta and approve the access request. The app will find the professional Instagram account linked to one of your Pages.")
+                st.caption("Meta opens a new tab. Approve access, then use the app tab Meta returns to; do not refresh it. The app will find the professional Instagram account linked to one of your Pages.")
                 st.link_button("Connect Meta account for profile search", meta_login_link, use_container_width=True)
             else:
                 st.info("For in-page Meta sign-in, the app owner must add META_APP_ID and META_APP_SECRET to Streamlit Secrets and enable Facebook Login for Business. Never enter your Instagram password here or in chat.")
@@ -828,7 +827,7 @@ def main():
             st.success(f"Instagram profile connected as @{credentials['INSTAGRAM_USERNAME']}. Its own profile can be read; other-account searches require Business Discovery through @{INSTAGRAM_SEARCH_SOURCE_USERNAME}.")
         if not discovery_ready:
             if meta_login_link:
-                st.caption("Meta will ask you to approve the required Page and Instagram permissions. This app reads profile fields only; it does not fetch posts or insights.")
+                st.caption("Meta opens a new tab to request Page and Instagram access. After approval, use the app tab Meta returns to; do not refresh it. This app reads profile fields only; it does not fetch posts or insights.")
                 st.link_button("Connect Meta account to search profiles", meta_login_link, use_container_width=True)
             else:
                 st.info("To connect your source account here, the app owner must add META_APP_ID and META_APP_SECRET to Streamlit Secrets and enable Facebook Login for Business. Never enter your Instagram password here.")

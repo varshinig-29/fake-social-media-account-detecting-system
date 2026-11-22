@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import secrets
+import threading
 import time
 from urllib.parse import urlencode
 
@@ -15,6 +16,10 @@ import requests
 
 class MetaOAuthError(RuntimeError):
     """Safe-to-display Meta login or account-discovery error."""
+
+
+_pending_states: dict[str, tuple[str, int]] = {}
+_pending_states_lock = threading.Lock()
 
 
 def _b64(value: bytes) -> str:
@@ -44,6 +49,39 @@ def verify_state(state: str, app_secret: str, expected_nonce: str) -> bool:
         return False
 
 
+def _remember_pending_state(state: str, session_nonce: str) -> None:
+    """Keep OAuth state available when Streamlit opens Meta in a new tab/session."""
+    now = int(time.time())
+    with _pending_states_lock:
+        expired = [key for key, (_, expires_at) in _pending_states.items() if expires_at < now]
+        for key in expired:
+            _pending_states.pop(key, None)
+        _pending_states[state] = (session_nonce, now + 600)
+
+
+def consume_pending_state(state: str, app_secret: str) -> bool:
+    """Verify and consume a one-time state created by this app process."""
+    try:
+        prefix, payload, signature = state.split(".", 2)
+        if prefix != "meta":
+            return False
+        expected = hmac.new(app_secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(signature, expected):
+            return False
+        decoded = base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))
+        data = json.loads(decoded)
+        now = int(time.time())
+        if int(data.get("exp", 0)) < now:
+            return False
+        with _pending_states_lock:
+            pending = _pending_states.pop(state, None)
+        if not pending or pending[1] < now:
+            return False
+        return hmac.compare_digest(str(data.get("nonce", "")), pending[0])
+    except (ValueError, TypeError, json.JSONDecodeError):
+        return False
+
+
 def authorization_url(
     app_id: str,
     app_secret: str,
@@ -51,12 +89,14 @@ def authorization_url(
     session_nonce: str,
     api_version: str = "v27.0",
 ) -> str:
+    state = create_state(app_secret, session_nonce)
+    _remember_pending_state(state, session_nonce)
     params = {
         "client_id": app_id,
         "redirect_uri": redirect_uri,
         "response_type": "code",
         "scope": "instagram_basic,instagram_manage_insights,pages_read_engagement,pages_show_list",
-        "state": create_state(app_secret, session_nonce),
+        "state": state,
     }
     return f"https://www.facebook.com/{api_version}/dialog/oauth?{urlencode(params)}"
 
