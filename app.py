@@ -245,7 +245,7 @@ def _handle_meta_business_oauth_callback():
             str(settings["app_secret"]),
             str(settings["redirect_uri"]),
             INSTAGRAM_SEARCH_SOURCE_USERNAME,
-            str(settings["api_version"]),
+            str(settings["api_version"]), page_id=str(_secret_value("META_PAGE_ID") or "1480081935185042"),
         )
         saved = dict(st.session_state.get("connected_tokens", {}))
         saved.update({
