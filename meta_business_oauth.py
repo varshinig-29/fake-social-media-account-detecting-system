@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import hashlib
 import hmac
 import json
@@ -33,8 +34,6 @@ def create_state(app_secret: str, session_nonce: str) -> str:
 
 
 def verify_state(state: str, app_secret: str, expected_nonce: str | None = None) -> bool:
-    if expected_nonce is None:
-        return consume_pending_state(state, app_secret)
     try:
         prefix, payload, signature = state.split(".", 2)
         if prefix != "meta":
@@ -44,10 +43,23 @@ def verify_state(state: str, app_secret: str, expected_nonce: str | None = None)
             return False
         decoded = base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))
         data = json.loads(decoded)
-        return int(data.get("exp", 0)) >= int(time.time()) and hmac.compare_digest(
-            str(data.get("nonce", "")), expected_nonce
-        )
-    except (ValueError, TypeError, json.JSONDecodeError):
+        now = int(time.time())
+        nonce = str(data.get("nonce", ""))
+        if int(data.get("exp", 0)) < now or not nonce:
+            return False
+        if expected_nonce is not None:
+            return hmac.compare_digest(nonce, expected_nonce)
+
+        # Prefer consuming the in-process record when it exists. Streamlit Cloud
+        # can route the OAuth callback to another worker, where this memory-only
+        # map is empty. The signed, expiring payload is still a valid state token
+        # there because only this app can create its HMAC signature.
+        with _pending_states_lock:
+            pending = _pending_states.pop(state, None)
+        if pending:
+            return pending[1] >= now and hmac.compare_digest(nonce, pending[0])
+        return True
+    except (ValueError, TypeError, json.JSONDecodeError, binascii.Error):
         return False
 
 
@@ -62,26 +74,8 @@ def _remember_pending_state(state: str, session_nonce: str) -> None:
 
 
 def consume_pending_state(state: str, app_secret: str) -> bool:
-    """Verify and consume a one-time state created by this app process."""
-    try:
-        prefix, payload, signature = state.split(".", 2)
-        if prefix != "meta":
-            return False
-        expected = hmac.new(app_secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
-        if not hmac.compare_digest(signature, expected):
-            return False
-        decoded = base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))
-        data = json.loads(decoded)
-        now = int(time.time())
-        if int(data.get("exp", 0)) < now:
-            return False
-        with _pending_states_lock:
-            pending = _pending_states.pop(state, None)
-        if not pending or pending[1] < now:
-            return False
-        return hmac.compare_digest(str(data.get("nonce", "")), pending[0])
-    except (ValueError, TypeError, json.JSONDecodeError):
-        return False
+    """Verify signed OAuth state across Streamlit workers and consume local state."""
+    return verify_state(state, app_secret)
 
 
 def authorization_url(
