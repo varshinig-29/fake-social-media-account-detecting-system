@@ -1,4 +1,4 @@
- """Meta Login helpers for connecting an Instagram Business Discovery source."""
+"""Meta Login helpers for connecting an Instagram Business Discovery source."""
 
 from __future__ import annotations
 
