@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Privacy policy for Fake Social Media Account Detecting System.">
+  <title>Privacy Policy | Fake Social Media Account Detecting System</title>
+</head>
+<body>
+  <main>
+    <h1>Privacy Policy</h1>
+    <p><strong>Fake Social Media Account Detecting System</strong><br>Last updated: 22 November 2026</p>
+
+    <p>This student project screens social-media account profile information and returns an educational risk score. The score can be wrong and is not proof that an account or person is fake.</p>
+
+    <h2>Information processed</h2>
+    <p>The app processes the username, profile URL, or account ID entered by a user. When an official platform API is connected, the app may receive profile fields made available by that API, such as username, display name, bio, website, profile-picture URL, and follower, following, or media counts.</p>
+    <p>Instagram lookups are limited to eligible public Business or Creator profiles. The app does not fetch or analyze Instagram posts, captions, or images. The app never asks for an Instagram password.</p>
+    <p>Users may enter profile details manually or upload a CSV for scoring. Do not enter passwords or information you do not have permission to use.</p>
+
+    <h2>How information is used</h2>
+    <p>Information is used to request available profile metadata and calculate the displayed screening score. A live lookup sends the requested account identifier to the selected platform's official API. The app runs on Streamlit hosting, which processes information needed to provide the service.</p>
+    <p>The app does not sell profile data or use it for advertising. Meta login uses OAuth. The authorized token is held in the active app session for permitted API requests. This project does not intentionally save tokens, searches, uploaded CSVs, or results to a permanent database or file. Streamlit and platform providers may process technical or security logs under their own policies.</p>
+
+    <h2>Retention and choices</h2>
+    <p>Search inputs, temporary results, and uploaded CSV contents are used in the active app session and are not intentionally saved by this project after the session ends. A downloaded CSV is saved on the user's device; the user can delete it there.</p>
+    <p>To revoke Meta access, remove this app under Facebook Settings → Business Integrations. See the <a href="https://fake-social-media-account-detecting-system.streamlit.app/data-deletion">data deletion instructions</a>.</p>
+
+    <h2>Limits and contact</h2>
+    <p>The model uses synthetic classroom training data. Results may be wrong or incomplete. Do not use them as proof or as the sole basis for decisions about a person.</p>
+    <p>For privacy questions, contact the project maintainer through the course project channel.</p>
+  </main>
+</body>
+</html>
