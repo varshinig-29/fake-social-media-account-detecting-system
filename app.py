@@ -976,7 +976,7 @@ def main():
             configured_name = str(discovery_source or "not identified").lstrip("@")
             st.warning(f"Meta Business Discovery is configured for @{configured_name}, but this web app is set to use @{INSTAGRAM_SEARCH_SOURCE_USERNAME}. Connect the correct source account before searching.")
         elif apify_ready:
-            st.info("Meta is not connected. Public Instagram lookups will use the configured third-party profile service automatically; private profiles are unavailable.")
+            st.info("Meta is not connected. Public Instagram profiles will be looked up automatically with the configured profile service; private profiles are unavailable.")
         else:
             st.info(f"To search other accounts through @{INSTAGRAM_SEARCH_SOURCE_USERNAME}, Meta Business Discovery must be enabled for this professional account and its linked Facebook Page. Instagram Login alone reads only the account that signed in.")
         if apify_ready:
@@ -999,9 +999,9 @@ def main():
 
         with st.expander("What Instagram data can this search return?"):
             st.markdown(f"""
-            Searches use **@{INSTAGRAM_SEARCH_SOURCE_USERNAME}** as the connected source. For another account, Meta Business Discovery can return the target's **username, profile name, bio, website, profile picture, follower count, following count, and total post/media count** when available. Some fields may be unavailable.
+            Public profile searches use Meta Business Discovery when available and automatically use the configured public-profile service when Meta cannot return the profile or required counts. Results may include **username, profile name, bio, website, profile picture, follower count, following count, and post/media count**.
 
-            Meta login uses the app's saved Facebook Login for Business configuration. The app reads only the profile fields needed for screening; it does not fetch posts, captions, images, or insight metrics. The screening score uses available **username/name/bio patterns, follower/following counts, post count, profile-picture presence, and website presence**. Only eligible public Business/Creator target usernames are searchable; private/personal accounts and numeric IDs are not supported.
+            The screening score uses available **username/name/bio patterns, follower/following counts, post count, profile-picture presence, and website presence**. No manual entry is needed for a successful public lookup. Private profiles are unavailable; posts, captions, images, and insights are not fetched.
             """)
 
         oauth_notice = st.session_state.pop("instagram_oauth_notice", None)
