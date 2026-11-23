@@ -387,10 +387,43 @@ def score_profile(profile: dict, bundle: dict) -> dict:
     profile = dict(profile)
     private_mode = profile.get("is_private") == 1
     if private_mode:
-        # Private account timelines are never inspected. The classifier can
-        # still use profile-header fields the provider exposes (name, handle,
-        # bio, counts, age/count metadata, avatar, website, verification).
+        # Private accounts get a separate counts-only indicator. Do not run
+        # the general classifier on two fields and present it as fake/real.
         profile["activity"] = {}
+        followers = _safe_number(profile.get("followers_count"))
+        following = _safe_number(profile.get("following_count"))
+        if followers is None or following is None:
+            return {
+                "fake_score": 0.5,
+                "real_score": 0.5,
+                "verdict": "UNKNOWN / COUNTS NEEDED",
+                "key": "review",
+                "score_mode": "private_counts_only",
+                "explanation": "Enter both visible counts to calculate the follower-ratio signal.",
+                "reasons": ["No fake/real conclusion can be made without both counts."],
+                "profile": profile,
+                "coverage": int(followers is not None) + int(following is not None),
+                "coverage_total": 2,
+            }
+        ratio = followers / (following + 1)
+        exponent = max(-30, min(30, 8 * (ratio - 0.18)))
+        anomaly_score = 1 / (1 + math.exp(exponent))
+        return {
+            "fake_score": anomaly_score,
+            "real_score": 1 - anomaly_score,
+            "verdict": "COUNT-ONLY REVIEW",
+            "key": "review",
+            "score_mode": "private_counts_only",
+            "explanation": "This signal measures only a low follower-to-following ratio. Counts alone cannot tell whether an account is fake or real.",
+            "reasons": [
+                f"Followers / (following + 1) = {ratio:.3f}.",
+                "Only the two counts you entered were used; private profile data and posts were not accessed.",
+            ],
+            "profile": profile,
+            "coverage": 2,
+            "coverage_total": 2,
+            "follower_following_ratio": ratio,
+        }
     row = pd.DataFrame([profile])
     engineered = engineer_features(row)
     pipeline = bundle["pipeline"]
@@ -606,12 +639,15 @@ def render_instagram_profile_card(profile: dict):
 
 def render_result(result: dict, source: str, bundle: dict):
     profile = result["profile"]
+    count_only = result.get("score_mode") == "private_counts_only"
     username = str(profile.get("username") or st.session_state.get("account_identifier", "account"))
     st.markdown(f'<span class="source-tag">{html.escape(source)}</span>', unsafe_allow_html=True)
     if profile.get("platform") == "Instagram" and source == "LIVE API FETCHED":
         render_instagram_profile_card(profile)
-    if profile.get("is_private") == 1:
-        st.info("Private account mode: the score uses profile details the platform exposes, such as username, display name, bio, counts, and available header metadata. Private posts are not accessed.")
+    if count_only:
+        st.info("Private-account review: only the visible follower and following counts you entered were used. This is a ratio signal, not a fake/real verdict.")
+    elif profile.get("is_private") == 1:
+        st.info("Private account mode: only available profile-header fields are used; private posts are not accessed.")
     else:
         render_activity(profile)
 
@@ -626,9 +662,14 @@ def render_result(result: dict, source: str, bundle: dict):
         fake_percent = result["fake_score"] * 100
         real_percent = result["real_score"] * 100
         m1, m2 = st.columns(2)
-        m1.metric("Fake-pattern score", f"{fake_percent:.1f}/100")
-        m2.metric("Real-pattern score", f"{real_percent:.1f}/100")
-        st.caption("These are uncalibrated model scores, not probabilities or proof. Both scores are complementary.")
+        if count_only:
+            m1.metric("Follower-ratio anomaly", f"{fake_percent:.1f}/100")
+            m2.metric("Followers / following", f"{result['follower_following_ratio']:.3f}")
+            st.caption("Counts alone cannot identify a fake or real account. Treat this as a weak review signal.")
+        else:
+            m1.metric("Fake-pattern score", f"{fake_percent:.1f}/100")
+            m2.metric("Real-pattern score", f"{real_percent:.1f}/100")
+            st.caption("These are uncalibrated model scores, not probabilities or proof. Both scores are complementary.")
         st.markdown("**Signals behind this screening result**")
         for reason in result["reasons"]:
             st.markdown(f"- {reason}")
@@ -639,7 +680,7 @@ def render_result(result: dict, source: str, bundle: dict):
             mode="gauge+number",
             value=fake_percent,
             number={"suffix": "/100", "font": {"family": "JetBrains Mono", "size": 28, "color": "#E8F2FF"}},
-            title={"text": "FAKE PATTERN SCORE", "font": {"family": "Space Grotesk", "size": 14, "color": "#AFC2D8"}},
+            title={"text": "FOLLOWER RATIO SIGNAL" if count_only else "FAKE PATTERN SCORE", "font": {"family": "Space Grotesk", "size": 14, "color": "#AFC2D8"}},
             gauge={
                 "axis": {"range": [0, 100], "tickcolor": "#71839A", "tickfont": {"color": "#71839A"}},
                 "bar": {"color": color, "thickness": .22},
@@ -653,16 +694,20 @@ def render_result(result: dict, source: str, bundle: dict):
         ))
         gauge.update_layout(height=275, margin={"l": 26, "r": 26, "t": 48, "b": 0}, paper_bgcolor="rgba(0,0,0,0)", font_color="#D8E7F7")
         st.plotly_chart(gauge, use_container_width=True, config={"displayModeBar": False})
-        _render_signals(profile, username)
+        if not count_only:
+            _render_signals(profile, username)
 
-    st.caption(f"Profile evidence coverage: {result['coverage']} of {result['coverage_total']} model inputs. Missing API fields are imputed and may reduce reliability.")
+    if count_only:
+        st.caption("Evidence used: 2 visible count fields. This is not a probability or proof.")
+    else:
+        st.caption(f"Profile evidence coverage: {result['coverage']} of {result['coverage_total']} model inputs. Missing API fields are imputed and may reduce reliability.")
 
 
 def _safe_number(value):
     if value is None or str(value).strip() == "":
         return None
     try:
-        number = float(value)
+        number = float(str(value).replace(",", "").strip())
         return number if math.isfinite(number) and number >= 0 else None
     except (TypeError, ValueError):
         return None
@@ -680,30 +725,54 @@ def manual_override_form(identifier: dict, partial_profile: dict, bundle: dict):
     )
     with st.form("manual_profile_form"):
         if private:
-            st.caption("Private mode uses accessible profile-header fields only; private posts and timelines are not checked.")
+            st.caption("Enter only the follower and following counts visible on the profile. No private data or posts are fetched.")
+            col1, col2 = st.columns(2)
+            typed = {
+                "followers_count": col1.text_input("Followers", key="manual_followers_count"),
+                "following_count": col2.text_input("Following", key="manual_following_count"),
+            }
         else:
             st.caption("Public mode uses profile-header fields and recent public activity when the official API allows it.")
-        display_name = st.text_input("Profile display name", value=str(partial_profile.get("display_name") or ""), key="manual_display_name")
-        bio_text = st.text_area("Profile bio", value=str(partial_profile.get("bio_text") or ""), key="manual_bio_text", height=80)
-        col1, col2, col3 = st.columns(3)
-        typed = {}
-        numeric_fields = [
-            ("followers_count", "Followers", col1),
-            ("following_count", "Following", col2),
-            ("posts_count", "Posts / videos count (if visible)", col3),
-            ("account_age_days", "Account age in days (if known)", col1),
-        ]
-        for name, label, column in numeric_fields:
-            previous = partial_profile.get(name)
-            default = "" if previous is None else str(int(previous) if float(previous).is_integer() else previous)
-            typed[name] = column.text_input(label, value=default, key=f"manual_{name}")
-        d1, d2, d3 = st.columns(3)
-        known_pic = partial_profile.get("has_profile_pic")
-        has_pic = d1.checkbox("Profile picture", value=bool(known_pic) if known_pic is not None else False, key="manual_pic")
-        has_url = d2.checkbox("External link", value=bool(partial_profile.get("has_external_url") or 0), key="manual_url")
-        verified = d3.checkbox("Verified badge", value=bool(partial_profile.get("is_verified") or 0), key="manual_verified")
+            display_name = st.text_input("Profile display name", value=str(partial_profile.get("display_name") or ""), key="manual_display_name")
+            bio_text = st.text_area("Profile bio", value=str(partial_profile.get("bio_text") or ""), key="manual_bio_text", height=80)
+            col1, col2, col3 = st.columns(3)
+            typed = {}
+            numeric_fields = [
+                ("followers_count", "Followers", col1),
+                ("following_count", "Following", col2),
+                ("posts_count", "Posts / videos count (if visible)", col3),
+                ("account_age_days", "Account age in days (if known)", col1),
+            ]
+            for name, label, column in numeric_fields:
+                previous = partial_profile.get(name)
+                default = "" if previous is None else str(int(previous) if float(previous).is_integer() else previous)
+                typed[name] = column.text_input(label, value=default, key=f"manual_{name}")
+            d1, d2, d3 = st.columns(3)
+            known_pic = partial_profile.get("has_profile_pic")
+            has_pic = d1.checkbox("Profile picture", value=bool(known_pic) if known_pic is not None else False, key="manual_pic")
+            has_url = d2.checkbox("External link", value=bool(partial_profile.get("has_external_url") or 0), key="manual_url")
+            verified = d3.checkbox("Verified badge", value=bool(partial_profile.get("is_verified") or 0), key="manual_verified")
         submitted = st.form_submit_button("Score entered profile", type="primary", use_container_width=True)
     if submitted:
+        if private:
+            followers = _safe_number(typed.get("followers_count"))
+            following = _safe_number(typed.get("following_count"))
+            if followers is None or following is None:
+                st.error("Enter both follower and following counts.")
+                return
+            profile = {
+                "platform": current_platform,
+                "username": identifier.get("username", ""),
+                "followers_count": followers,
+                "following_count": following,
+                "is_private": 1,
+                "activity": {},
+            }
+            result = score_profile(profile, bundle)
+            st.session_state["manual_result"] = (result, "PRIVATE · COUNTS ONLY")
+            st.session_state.pop("lookup_pending", None)
+            st.rerun()
+
         profile = {key: value for key, value in partial_profile.items() if key != "activity"}
         profile.setdefault("platform", current_platform)
         profile["username"] = identifier.get("username", "")
@@ -979,10 +1048,9 @@ def main():
             if identifier.get("platform") == "Instagram":
                 st.error(error)
                 st.info(
-                    "The app fetches profile details automatically. Add APIFY_API_TOKEN in Streamlit Secrets "
-                    "to enable the public-profile fallback when Meta cannot return this account. "
-                    "Only public profile data is supported; private accounts stay unavailable."
+                    "For private accounts, automatic lookup is unavailable. If the follower and following counts are visible to you, enter them below for a counts-only review signal. For public accounts, APIFY_API_TOKEN enables the profile lookup fallback."
                 )
+                manual_override_form(identifier, partial, bundle)
             else:
                 st.warning(error)
                 st.info("Current status: UNKNOWN / LIVE DATA UNAVAILABLE. If you can see this profile, enter its visible header details below to get a screening score.")
