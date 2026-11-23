@@ -7,6 +7,7 @@ import math
 import os
 import re
 import secrets as py_secrets
+import time
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -137,7 +138,16 @@ def get_credentials() -> dict:
         "X_BEARER_TOKEN", "YOUTUBE_API_KEY", "REDDIT_ACCESS_TOKEN", "REDDIT_USER_AGENT",
     ]
     saved = st.session_state.get("connected_tokens", {})
-    return {name: saved.get(name) or _secret_value(name) for name in names}
+    persistent_meta = {
+        "META_ACCESS_TOKEN", "IG_BUSINESS_ACCOUNT_ID", "IG_BUSINESS_USERNAME",
+        "INSTAGRAM_SEARCH_SOURCE_USERNAME",
+    }
+    return {
+        name: (_secret_value(name) or saved.get(name))
+        if name in persistent_meta
+        else (saved.get(name) or _secret_value(name))
+        for name in names
+    }
 
 
 def _instagram_oauth_settings() -> dict:
@@ -184,6 +194,28 @@ def _same_tab_oauth_button(label: str, url: str) -> None:
     )
 
 
+@st.fragment(run_every=240)
+def _meta_connect_button(label: str, caption: str) -> None:
+    """Refresh the short-lived Meta OAuth link automatically while the app is open."""
+    login_link = _meta_business_authorization_link()
+    if login_link:
+        st.caption(caption)
+        _same_tab_oauth_button(label, login_link)
+    else:
+        st.info(
+            "Meta sign-in needs META_APP_ID, META_APP_SECRET, and "
+            "META_LOGIN_CONFIG_ID in Streamlit Secrets."
+        )
+
+
+@st.fragment(run_every=240)
+def _keep_meta_session_active() -> None:
+    """Keep an in-app Meta login available during a long, open browser session."""
+    if st.session_state.get("connected_tokens", {}).get("META_ACCESS_TOKEN"):
+        st.session_state["meta_session_last_active"] = time.time()
+    st.empty()
+
+
 def _handle_meta_business_oauth_callback():
     """Connect the Facebook Login account and resolve the selected IG source Page."""
     params = st.query_params
@@ -218,6 +250,7 @@ def _handle_meta_business_oauth_callback():
             "INSTAGRAM_SEARCH_SOURCE_USERNAME": INSTAGRAM_SEARCH_SOURCE_USERNAME,
         })
         st.session_state["connected_tokens"] = saved
+        st.session_state["meta_session_last_active"] = time.time()
         st.session_state.pop("last_scan", None)
         st.session_state.pop("manual_result", None)
         st.session_state.pop("lookup_pending", None)
@@ -707,7 +740,6 @@ def _credentials_panel(bundle):
         credentials = get_credentials()
         st.markdown("#### Instagram connection")
         oauth_link = _instagram_authorization_link()
-        meta_login_link = _meta_business_authorization_link()
         instagram_discovery_ready = bool(credentials.get("META_ACCESS_TOKEN") and credentials.get("IG_BUSINESS_ACCOUNT_ID"))
         instagram_self_ready = bool(
             credentials.get("INSTAGRAM_ACCESS_TOKEN")
@@ -721,6 +753,10 @@ def _credentials_panel(bundle):
                 st.caption(f"Search requests run through connected @{source_username}. Eligible public Business/Creator profiles only; personal/private profiles are unavailable.")
             else:
                 st.caption("Search supports eligible public Business/Creator profiles. Configure the connected source username so the page can show which account performs lookups.")
+            if _secret_value("META_ACCESS_TOKEN") and _secret_value("IG_BUSINESS_ACCOUNT_ID"):
+                st.caption("Meta connection is saved in Streamlit Secrets and is available across app sessions. Meta can still expire or revoke access.")
+            else:
+                st.caption("Meta connection stays active for at least 5 hours while this app tab remains open. Keep this tab open; Meta may still revoke access.")
             if st.button("Disconnect Meta search source", key="disconnect_meta_search", use_container_width=True):
                 saved = dict(st.session_state.get("connected_tokens", {}))
                 for key in ("META_ACCESS_TOKEN", "IG_BUSINESS_ACCOUNT_ID", "IG_BUSINESS_USERNAME"):
@@ -740,11 +776,10 @@ def _credentials_panel(bundle):
                 st.rerun()
         if not instagram_discovery_ready:
             st.markdown('<div class="status-off">○ Instagram Business Discovery · Not connected</div>', unsafe_allow_html=True)
-            if meta_login_link:
-                st.caption("Meta will return to this tab after approval. Wait for the Connected status; the app will find the professional Instagram account linked to one of your Pages.")
-                _same_tab_oauth_button("Connect Meta account for profile search", meta_login_link)
-            else:
-                st.info("Meta connection needs META_APP_ID, META_APP_SECRET, and META_LOGIN_CONFIG_ID in Streamlit Secrets. Never enter your Instagram password here or in chat.")
+            _meta_connect_button(
+                "Connect Meta account for profile search",
+                "Meta returns to this tab after approval. The sign-in link refreshes automatically.",
+            )
         if oauth_link and not instagram_self_ready:
             st.caption("Optional: Instagram Login reads only the account that signs in; it cannot search other profiles.")
             _same_tab_oauth_button("Connect own Instagram profile", oauth_link)
@@ -815,6 +850,8 @@ def main():
         st.session_state["ui_revision"] = "instagram-profile-lookup-v5"
     _handle_meta_business_oauth_callback()
     _handle_instagram_oauth_callback()
+    if st.session_state.get("connected_tokens", {}).get("META_ACCESS_TOKEN"):
+        _keep_meta_session_active()
     bundle = load_model_bundle("profile-text-v2")
     connected_profile = st.session_state.pop("instagram_oauth_profile_pending_score", None)
     if connected_profile:
@@ -835,7 +872,6 @@ def main():
         st.markdown("#### Account lookup")
         st.caption(f"Search source: @{INSTAGRAM_SEARCH_SOURCE_USERNAME}. Enter a target username; the lookup runs through this account for eligible public Business/Creator profiles when Meta Business Discovery is configured.")
         auth_link = _instagram_authorization_link()
-        meta_login_link = _meta_business_authorization_link()
         credentials = get_credentials()
         discovery_ready = bool(credentials.get("META_ACCESS_TOKEN") and credentials.get("IG_BUSINESS_ACCOUNT_ID"))
         discovery_source = credentials.get("IG_BUSINESS_USERNAME") or credentials.get("INSTAGRAM_USERNAME")
@@ -854,11 +890,10 @@ def main():
         if instagram_self_ready:
             st.success(f"Instagram profile connected as @{credentials['INSTAGRAM_USERNAME']}. Its own profile can be read; other-account searches require Business Discovery through @{INSTAGRAM_SEARCH_SOURCE_USERNAME}.")
         if not discovery_ready:
-            if meta_login_link:
-                st.caption("Meta will return to this tab after approval. Wait for the Connected status. This app reads profile fields only; it does not fetch posts or insights.")
-                _same_tab_oauth_button("Connect Meta account to search profiles", meta_login_link)
-            else:
-                st.info("To connect the search source, configure META_APP_ID, META_APP_SECRET, and META_LOGIN_CONFIG_ID in Streamlit Secrets. Never enter your Instagram password here.")
+            _meta_connect_button(
+                "Connect Meta account to search profiles",
+                "Meta returns to this tab after approval. The sign-in link refreshes automatically. This app reads profile fields only; it does not fetch posts or insights.",
+            )
         if auth_link and not instagram_self_ready:
             st.caption("Optional: Instagram Login connects only its own profile. It cannot search other accounts.")
             _same_tab_oauth_button("Connect own Instagram profile", auth_link)
