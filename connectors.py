@@ -245,9 +245,9 @@ class SocialConnectors:
         return payload
 
     def _instagram(self, username):
-        """Try Meta first, then the optional profile-only public lookup service."""
+        """Use Meta first; use the optional public-profile service if needed."""
         try:
-            return self._instagram_meta(username)
+            meta_profile = self._instagram_meta(username)
         except (RuntimeError, requests.RequestException) as meta_error:
             if not self.credentials.get("APIFY_API_TOKEN"):
                 raise RuntimeError(str(meta_error)) from meta_error
@@ -258,6 +258,27 @@ class SocialConnectors:
                     "Meta lookup was unavailable, and the public profile lookup service could not return this account. "
                     f"{provider_error}"
                 ) from meta_error
+
+        # Business Discovery can return a partial profile. If either count is
+        # missing, try the configured public-profile provider and keep whichever
+        # source returned more usable profile fields.
+        if self.credentials.get("APIFY_API_TOKEN") and any(
+            meta_profile.get(field) is None for field in ("followers_count", "following_count")
+        ):
+            try:
+                apify_profile = self._instagram_apify(username)
+            except (RuntimeError, requests.RequestException):
+                return meta_profile
+
+            fields = (
+                "display_name", "bio_text", "followers_count", "following_count",
+                "posts_count", "has_profile_pic", "is_verified", "has_external_url",
+            )
+            meta_quality = sum(meta_profile.get(field) is not None and meta_profile.get(field) != "" for field in fields)
+            apify_quality = sum(apify_profile.get(field) is not None and apify_profile.get(field) != "" for field in fields)
+            if apify_quality > meta_quality:
+                return apify_profile
+        return meta_profile
 
     def _instagram_apify(self, username):
         """Read public profile metadata only via the configured Apify actor."""

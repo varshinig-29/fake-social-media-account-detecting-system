@@ -976,9 +976,9 @@ def main():
             configured_name = str(discovery_source or "not identified").lstrip("@")
             st.warning(f"Meta Business Discovery is configured for @{configured_name}, but this web app is set to use @{INSTAGRAM_SEARCH_SOURCE_USERNAME}. Connect the correct source account before searching.")
         elif apify_ready:
-            st.info("Meta is not connected. Public Instagram lookups will use the configured third-party profile service automatically; private profiles are unavailable.")
+            st.info("Public Instagram profiles, including some celebrity personal accounts, can use the configured lookup service. Private profiles remain unavailable.")
         else:
-            st.info(f"To search other accounts through @{INSTAGRAM_SEARCH_SOURCE_USERNAME}, Meta Business Discovery must be enabled for this professional account and its linked Facebook Page. Instagram Login alone reads only the account that signed in.")
+            st.info(f"Meta Business Discovery through @{INSTAGRAM_SEARCH_SOURCE_USERNAME} searches eligible public Business/Creator profiles. To try public personal or celebrity accounts too, add APIFY_API_TOKEN in Streamlit Secrets. Private profiles remain unavailable.")
         if apify_ready:
             st.warning("Fallback lookup sends the username to Apify, an unofficial provider. Searches may use your Apify credits. Public profiles only; private profiles are not accessed.")
         instagram_self_ready = bool(
@@ -1001,7 +1001,7 @@ def main():
             st.markdown(f"""
             Searches use **@{INSTAGRAM_SEARCH_SOURCE_USERNAME}** as the connected source. For another account, Meta Business Discovery can return the target's **username, profile name, bio, website, profile picture, follower count, following count, and total post/media count** when available. Some fields may be unavailable.
 
-            Meta login uses the app's saved Facebook Login for Business configuration. The app reads only the profile fields needed for screening; it does not fetch posts, captions, images, or insight metrics. The screening score uses available **username/name/bio patterns, follower/following counts, post count, profile-picture presence, and website presence**. Only eligible public Business/Creator target usernames are searchable; private/personal accounts and numeric IDs are not supported.
+            Meta login uses the app's saved Facebook Login for Business configuration. Meta Business Discovery supports eligible public Business/Creator profiles. When configured, the optional Apify fallback may return data for other public profiles, including some celebrities. The app reads profile fields only; it does not fetch posts, captions, images, or insights. Private profiles and numeric IDs are not supported.
             """)
 
         oauth_notice = st.session_state.pop("instagram_oauth_notice", None)
