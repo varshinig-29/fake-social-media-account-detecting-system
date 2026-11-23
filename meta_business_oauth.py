@@ -186,14 +186,18 @@ def complete_login(
 
     target = source_username.strip().lstrip("@").casefold()
     next_url = f"https://graph.facebook.com/{api_version}/me/accounts"
+    linked_fields = (
+        "instagram_business_account{id,username},"
+        "connected_instagram_account{id,username},"
+        "connected_page_backed_instagram_account{id,username}"
+    )
     params = {
-        # Meta exposes separate fields for accounts linked during business
-        # conversion and accounts connected later through Page settings.
-        "fields": "id,name,instagram_business_account{id,username},connected_instagram_account{id,username}",
+        # Include the Page token because some Page-linked Instagram fields need it.
+        "fields": f"id,name,access_token,{linked_fields}",
         "limit": 100,
         "access_token": user_token,
     }
-    found = None
+    pages = []
     for _ in range(10):
         pages_payload = _request_json(
             "GET",
@@ -201,38 +205,92 @@ def complete_login(
             params=params,
             message="Meta connected, but the app could not list Pages. Approve Page list access and connect the Page linked to your Instagram professional account.",
         )
-        for page in pages_payload.get("data", []):
-            if not isinstance(page, dict):
-                continue
-            linked_accounts = (
-                page.get("instagram_business_account"),
-                page.get("connected_instagram_account"),
-            )
-            for instagram in linked_accounts:
-                if not isinstance(instagram, dict):
-                    continue
-                username = str(instagram.get("username") or "").strip().lstrip("@")
-                if username.casefold() == target and instagram.get("id"):
-                    found = {
-                        "page_id": str(page.get("id") or ""),
-                        "page_name": str(page.get("name") or ""),
-                        "account_id": str(instagram["id"]),
-                        "username": username,
-                    }
-                    break
-            if found:
-                break
-        if found:
-            break
+        pages.extend(page for page in pages_payload.get("data", []) if isinstance(page, dict))
         next_url = (pages_payload.get("paging") or {}).get("next")
         if not next_url:
             break
         params = {}
 
+    def linked_accounts(page: dict) -> list[dict]:
+        fields = (
+            "instagram_business_account",
+            "connected_instagram_account",
+            "connected_page_backed_instagram_account",
+        )
+        return [
+            account
+            for field in fields
+            if isinstance((account := page.get(field)), dict) and account.get("id")
+        ]
+
+    def resolve_username(account: dict, tokens: list[str]) -> str:
+        username = str(account.get("username") or "").strip().lstrip("@")
+        if username:
+            return username
+        account_id = str(account.get("id") or "")
+        for token in tokens:
+            if not token:
+                continue
+            try:
+                profile = _request_json(
+                    "GET",
+                    f"https://graph.facebook.com/{api_version}/{account_id}",
+                    params={"fields": "username", "access_token": token},
+                    message="Meta could not read the linked Instagram username.",
+                )
+            except MetaOAuthError:
+                continue
+            username = str(profile.get("username") or "").strip().lstrip("@")
+            if username:
+                return username
+        return ""
+
+    found = None
+    for page in pages:
+        page_id = str(page.get("id") or "")
+        page_token = str(page.get("access_token") or "")
+        tokens = [user_token, page_token]
+        accounts = linked_accounts(page)
+
+        # Fetch the Page directly too; Meta can omit linked-account fields from
+        # /me/accounts even when it lists the Page successfully.
+        if page_id:
+            for token in tokens:
+                if not token:
+                    continue
+                try:
+                    page_details = _request_json(
+                        "GET",
+                        f"https://graph.facebook.com/{api_version}/{page_id}",
+                        params={"fields": f"id,name,{linked_fields}", "access_token": token},
+                        message="Meta could not read the Instagram account linked to this Page.",
+                    )
+                except MetaOAuthError:
+                    continue
+                accounts.extend(linked_accounts(page_details))
+
+        seen_ids = set()
+        for account in accounts:
+            account_id = str(account.get("id") or "")
+            if not account_id or account_id in seen_ids:
+                continue
+            seen_ids.add(account_id)
+            username = resolve_username(account, tokens)
+            if username.casefold() == target:
+                found = {
+                    "page_id": page_id,
+                    "page_name": str(page.get("name") or ""),
+                    "account_id": account_id,
+                    "username": username,
+                    "token": user_token,
+                    "expires_in": long_payload.get("expires_in"),
+                }
+                break
+        if found:
+            break
+
     if not found:
         raise MetaOAuthError(
-            f"Meta login succeeded, but this Facebook login could not find @{source_username.lstrip('@')} on an approved Page. Check that you selected the Facebook Page linked to this Instagram account, that this Facebook profile has access to that Page, and that the Instagram account is Business/Creator; then reconnect."
+            f"Meta login succeeded, and {len(pages)} Page(s) were approved, but Meta did not return @{source_username.lstrip('@')} as a linked Instagram account. In Facebook Page settings, confirm this exact Instagram account is linked to the approved Page and your Facebook profile has Page task access. Then reconnect."
         )
-    found["token"] = user_token
-    found["expires_in"] = long_payload.get("expires_in")
     return found
