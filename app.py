@@ -13,11 +13,10 @@ from urllib.parse import urlparse
 
 import joblib
 import pandas as pd
-import plotly.graph_objects as go
 import streamlit as st
 from dotenv import load_dotenv
 
-from connectors import PLATFORMS, SocialConnectors, parse_account_identifier
+from connectors import SocialConnectors, parse_account_identifier
 from generate_data import generate_dataset
 from instagram_oauth import InstagramOAuthError, authorization_url, complete_login, verify_state
 from meta_business_oauth import MetaOAuthError, authorization_url as meta_authorization_url, complete_login as complete_meta_login, verify_state as verify_meta_state
@@ -704,27 +703,7 @@ def render_result(result: dict, source: str, bundle: dict):
             st.markdown(f"- {reason}")
 
     with right:
-        color = {"fake": "#EF4444", "real": "#10B981", "review": "#F59E0B"}[result["key"]]
-        gauge = go.Figure(go.Indicator(
-            mode="gauge+number",
-            value=fake_percent,
-            number={"suffix": "/100", "font": {"family": "JetBrains Mono", "size": 28, "color": "#E8F2FF"}},
-            title={"text": "PRIVATE PROFILE REVIEW" if private_review else "FAKE PATTERN SCORE", "font": {"family": "Space Grotesk", "size": 14, "color": "#AFC2D8"}},
-            gauge={
-                "axis": {"range": [0, 100], "tickcolor": "#71839A", "tickfont": {"color": "#71839A"}},
-                "bar": {"color": color, "thickness": .22},
-                "bgcolor": "rgba(5,8,17,0)", "borderwidth": 0,
-                "steps": [
-                    {"range": [0, 35], "color": "rgba(16,185,129,.17)"},
-                    {"range": [35, 65], "color": "rgba(245,158,11,.15)"},
-                    {"range": [65, 100], "color": "rgba(239,68,68,.18)"},
-                ],
-            },
-        ))
-        gauge.update_layout(height=275, margin={"l": 26, "r": 26, "t": 48, "b": 0}, paper_bgcolor="rgba(0,0,0,0)", font_color="#D8E7F7")
-        st.plotly_chart(gauge, use_container_width=True, config={"displayModeBar": False})
-        if not private_review:
-            _render_signals(profile, username)
+        _render_signals(profile, username)
 
     if private_review:
         st.caption("Evidence used: visible username, optional bio, and the two counts entered. This is not a probability or proof.")
@@ -961,7 +940,6 @@ def main():
     if st.session_state.get("ui_revision") != "instagram-profile-lookup-v5":
         for key in ("account_identifier", "manual_result", "last_scan", "lookup_pending", "demo_profile_pending", "run_demo_now"):
             st.session_state.pop(key, None)
-        st.session_state["platform_hint"] = "Instagram"
         st.session_state["account_identifier"] = "__hari__charan__10"
         st.session_state["ui_revision"] = "instagram-profile-lookup-v5"
     _handle_meta_business_oauth_callback()
@@ -983,7 +961,7 @@ def main():
         unsafe_allow_html=True,
     )
 
-    check_tab, batch_tab, about_tab = st.tabs(["Check an account", "Batch CSV scanner", "How it works"])
+    check_tab, about_tab = st.tabs(["Check an account", "How it works"])
     with check_tab:
         st.markdown("#### Account lookup")
         st.caption("Enter a username. The app fetches profile details automatically through Meta; if Meta cannot return them, it uses the optional public-profile fallback when configured.")
@@ -1032,14 +1010,8 @@ def main():
             getattr(st, level if level in {"success", "warning", "error", "info"} else "info")(message)
 
         with st.form("account_lookup_form"):
-            c1, c2 = st.columns([3, 1])
-            platform_hint = c2.selectbox("Platform", ["Auto-detect"] + PLATFORMS, key="platform_hint")
-            instagram_mode = platform_hint == "Instagram"
-            input_label = "Instagram username" if instagram_mode else "Paste Profile URL, @Username, or Account ID"
-            input_placeholder = "Enter Instagram username (e.g., username)" if instagram_mode else "Profile URL, @Username, or account ID"
-            target = c1.text_input(input_label, key="account_identifier", placeholder=input_placeholder)
-            button_label = "Search Profile" if instagram_mode else "🔍 Connect & Check Account"
-            submitted = st.form_submit_button(button_label, type="primary", use_container_width=True)
+            target = st.text_input("Instagram username", key="account_identifier", placeholder="Enter Instagram username (e.g., username)")
+            submitted = st.form_submit_button("Search Profile", type="primary", use_container_width=True)
 
         request_check = submitted
 
@@ -1054,9 +1026,8 @@ def main():
             ):
                 st.session_state.pop(key, None)
             try:
-                identifier = parse_account_identifier(target, platform_hint)
-                spinner_label = "Searching Instagram profile…" if identifier["platform"] == "Instagram" else f"Looking up {identifier['platform']} account through its official API…"
-                with st.spinner(spinner_label):
+                identifier = parse_account_identifier(target, "Instagram")
+                with st.spinner("Searching Instagram profile…"):
                     fetched = SocialConnectors(get_credentials()).lookup(identifier)
                 if fetched.get("ok"):
                     profile = fetched["profile"]
@@ -1098,51 +1069,6 @@ def main():
             result, source = st.session_state["last_scan"]
             st.markdown("---")
             render_result(result, source, bundle)
-
-    with batch_tab:
-        st.markdown("#### Score a CSV of account profiles")
-        st.caption("This scans account profile metadata only. Bio text is profile information; post text and images are not read.")
-        st.download_button(
-            "Download CSV template",
-            data="platform,username,display_name,bio_text,username_digits_ratio,followers_count,following_count,posts_count,account_age_days,has_profile_pic,bio_length,has_external_url,is_verified,is_private\nInstagram,alex.photo,Alex Morgan,Photography and travel.,0.05,500,240,30,365,1,24,0,0,0\n",
-            file_name="account_profiles_template.csv", mime="text/csv",
-        )
-        uploaded = st.file_uploader("Upload account profile CSV", type=["csv"], key="batch_file")
-        if uploaded is not None:
-            try:
-                batch = pd.read_csv(uploaded)
-                if batch.empty:
-                    st.error("The uploaded CSV has no account rows.")
-                else:
-                    raw_names = batch["username"].astype(str) if "username" in batch else pd.Series([f"row-{i+1}" for i in range(len(batch))])
-                    clean_batch = engineer_features(batch)
-                    pipeline = bundle["pipeline"]
-                    probs = pipeline.predict_proba(clean_batch)
-                    classes = list(pipeline.classes_)
-                    scores = probs[:, classes.index(1)]
-                    coverage = batch.apply(lambda row: _nonempty_count(row.to_dict()), axis=1)
-                    verdicts = []
-                    for score, row_coverage, (_, row) in zip(scores, coverage, batch.iterrows()):
-                        if row_coverage < 4:
-                            verdicts.append("UNKNOWN / INSUFFICIENT DATA")
-                        elif score >= .50:
-                            verdicts.append("FAKE / BOT PATTERN")
-                        else:
-                            verdicts.append("REAL PATTERN")
-                    output = batch.copy()
-                    output["fake_pattern_score"] = (scores * 100).round(1)
-                    output["real_pattern_score"] = ((1 - scores) * 100).round(1)
-                    output["verdict"] = verdicts
-                    output["input_row"] = raw_names.values
-                    st.dataframe(output[["input_row", "platform", "fake_pattern_score", "real_pattern_score", "verdict"]], use_container_width=True, hide_index=True)
-                    st.download_button(
-                        "Download scored accounts",
-                        data=output.to_csv(index=False).encode("utf-8"),
-                        file_name="account_screening_results.csv", mime="text/csv",
-                    )
-                    st.caption("Scores are uncalibrated and evaluated only against synthetic training data. Do not treat them as proof.")
-            except Exception as exc:
-                st.error(f"Could not read or score this CSV: {exc}")
 
     with about_tab:
         st.markdown("#### What the system checks")
