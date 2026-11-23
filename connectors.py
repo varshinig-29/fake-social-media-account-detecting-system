@@ -10,6 +10,7 @@ import json
 import math
 import re
 import statistics
+from functools import lru_cache
 from datetime import datetime, timezone
 from urllib.parse import unquote, urlparse
 
@@ -31,6 +32,24 @@ class APIResponseError(RuntimeError):
     def __init__(self, message: str, code=None):
         super().__init__(message)
         self.code = code
+
+
+@lru_cache(maxsize=128)
+def _apify_profile_lookup(actor_id: str, token: str, username: str):
+    """Cache one-profile lookups for this app process to avoid repeat charges."""
+    endpoint = f"https://api.apify.com/v2/acts/{actor_id}/run-sync-get-dataset-items"
+    response = requests.post(
+        endpoint,
+        params={"clean": "true", "limit": 1, "waitForFinish": 120},
+        headers={"Authorization": f"Bearer {token}"},
+        json={"usernames": [username]},
+        timeout=125,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    if not isinstance(payload, list):
+        raise RuntimeError("The profile lookup service returned an unexpected response.")
+    return payload
 
 
 def _none_or_number(value):
@@ -193,7 +212,11 @@ class SocialConnectors:
                 "username": profile.get("username") or username,
                 "requested_identifier": username,
                 "profile": profile,
-                "source": "Official platform API",
+                "source": (
+                    "Third-party public-profile lookup (Apify)"
+                    if profile.get("lookup_method") == "apify_public_profile"
+                    else "Official platform API"
+                ),
             }
         except RuntimeError as exc:
             return {"ok": False, "platform": platform, "username": username, "error": str(exc)}
@@ -222,6 +245,97 @@ class SocialConnectors:
         return payload
 
     def _instagram(self, username):
+        """Try Meta first, then the optional profile-only public lookup service."""
+        try:
+            return self._instagram_meta(username)
+        except (RuntimeError, requests.RequestException) as meta_error:
+            if not self.credentials.get("APIFY_API_TOKEN"):
+                raise RuntimeError(str(meta_error)) from meta_error
+            try:
+                return self._instagram_apify(username)
+            except (RuntimeError, requests.RequestException) as provider_error:
+                raise RuntimeError(
+                    "Meta lookup was unavailable, and the public profile lookup service could not return this account. "
+                    f"{provider_error}"
+                ) from meta_error
+
+    def _instagram_apify(self, username):
+        """Read public profile metadata only via the configured Apify actor."""
+        target = str(username).strip().lstrip("@")
+        if not re.fullmatch(r"[A-Za-z0-9._]{1,30}", target):
+            raise RuntimeError("Enter a valid Instagram username (not a numeric ID).")
+
+        token = str(self.credentials.get("APIFY_API_TOKEN") or "").strip()
+        actor_id = str(
+            self.credentials.get("APIFY_INSTAGRAM_ACTOR_ID")
+            or "parseforge~instagram-profile-scraper"
+        ).strip()
+        if not token:
+            raise RuntimeError("Instagram profile lookup service is not configured.")
+        if not re.fullmatch(r"[A-Za-z0-9~_-]{3,120}", actor_id):
+            raise RuntimeError("The configured Instagram profile lookup actor ID is invalid.")
+
+        try:
+            rows = _apify_profile_lookup(actor_id, token, target)
+        except requests.HTTPError as exc:
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            if status in {401, 403}:
+                raise RuntimeError("The profile lookup service rejected its API token or actor access.") from exc
+            if status == 429:
+                raise RuntimeError("Profile lookup limit reached. Try again later.") from exc
+            raise RuntimeError("The profile lookup service could not fetch this account.") from exc
+        except requests.RequestException as exc:
+            raise RuntimeError("The profile lookup service is temporarily unavailable.") from exc
+
+        if not isinstance(rows, list) or not rows:
+            raise RuntimeError("Account not found or unavailable. Check the username and try again.")
+        data = rows[0]
+        if not isinstance(data, dict) or data.get("error"):
+            raise RuntimeError("Account not found or unavailable. It may be private or blocked by Instagram.")
+
+        returned_username = str(data.get("username") or data.get("userName") or target).strip().lstrip("@")
+        if returned_username.casefold() != target.casefold():
+            raise RuntimeError("The lookup service returned a different username; no score was created.")
+        private = data.get("isPrivate", data.get("is_private", False))
+        if private is True or str(private).strip().lower() in {"true", "1", "yes"}:
+            raise RuntimeError("This Instagram profile is private. The app does not retrieve private-account data.")
+
+        bio = data.get("biography") or data.get("bio") or ""
+        picture = (
+            data.get("profilePicUrl") or data.get("profile_pic_url")
+            or data.get("profile_picture_url") or ""
+        )
+        website = (
+            data.get("externalUrl") or data.get("external_url")
+            or data.get("website") or ""
+        )
+        profile = _profile(
+            "Instagram",
+            returned_username,
+            display_name=data.get("fullName") or data.get("full_name") or data.get("name") or "",
+            bio_text=bio,
+            followers_count=_none_or_number(data.get("followerCount", data.get("followers_count"))),
+            following_count=_none_or_number(data.get("followsCount", data.get("following_count"))),
+            posts_count=_none_or_number(data.get("postsCount", data.get("media_count"))),
+            has_profile_pic=int(bool(picture)),
+            is_private=0,
+            is_verified=int(bool(data.get("isVerified", data.get("is_verified", False)))),
+            bio_length=len(bio),
+            has_external_url=int(bool(website)),
+        )
+        profile.update({
+            "profile_picture_url": picture,
+            "website_url": website,
+            "profile_url": f"https://www.instagram.com/{returned_username}/",
+            "lookup_method": "apify_public_profile",
+            "activity": {
+                "status": "not_requested",
+                "note": "Third-party profile metadata only; no posts, captions, or images were requested.",
+            },
+        })
+        return profile
+
+    def _instagram_meta(self, username):
         target = str(username).strip()
         # Business Discovery takes a username (not an arbitrary numeric Instagram
         # ID). Validate before embedding it in Graph API's nested-field expression.

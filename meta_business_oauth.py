@@ -152,7 +152,9 @@ def complete_login(
     app_secret: str,
     redirect_uri: str,
     source_username: str,
-        api_version: str = "v27.0", *, page_id: str | None = None,
+    api_version: str = "v27.0",
+    *,
+    page_id: str | None = None,
 ) -> dict:
     """Exchange OAuth code and find the source Instagram account linked to a Page."""
     token_payload = _request_json(
@@ -321,7 +323,6 @@ def complete_login(
             raise MetaOAuthError(
                 f"Meta read the selected Facebook Page, but did not find @{source_username.lstrip('@')} linked to it as a professional Instagram account. In Page settings, confirm this exact Instagram account is linked, then reconnect."
             )
-
         raise MetaOAuthError(
             f"Meta login succeeded, and {len(pages)} Page(s) were approved, but Meta did not return @{source_username.lstrip('@')} as a linked Instagram account. In Facebook Page settings, confirm this exact Instagram account is linked to the approved Page and your Facebook profile has Page task access. Then reconnect."
         )

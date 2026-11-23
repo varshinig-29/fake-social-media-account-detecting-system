@@ -30,6 +30,9 @@ MODEL_PATH = APP_DIR / "models" / "fake_detector_pipeline.pkl"
 DATA_PATH = APP_DIR / "data" / "social_accounts.csv"
 APP_NAME = "Fake Social Media Account Detecting System"
 APP_PUBLIC_URL = "https://fake-social-media-account-detecting-system.streamlit.app/"
+# This app's Facebook Page ID, used only as a direct lookup fallback when
+# Meta's /me/accounts endpoint omits a Page the user approved during login.
+DEFAULT_META_PAGE_ID = "1480081935185042"
 INSTAGRAM_SEARCH_SOURCE_USERNAME = "__hari__charan__10"
 
 st.set_page_config(page_title=APP_NAME, page_icon="🛡️", layout="wide")
@@ -135,7 +138,8 @@ def get_credentials() -> dict:
         "META_ACCESS_TOKEN", "IG_BUSINESS_ACCOUNT_ID", "IG_BUSINESS_USERNAME", "META_API_VERSION",
         "INSTAGRAM_API_VERSION", "INSTAGRAM_ACCESS_TOKEN", "INSTAGRAM_USERNAME",
         "INSTAGRAM_ACCOUNT_ID", "INSTAGRAM_ACCOUNTS", "INSTAGRAM_SEARCH_SOURCE_USERNAME",
-        "X_BEARER_TOKEN", "YOUTUBE_API_KEY", "REDDIT_ACCESS_TOKEN", "REDDIT_USER_AGENT",
+        "APIFY_API_TOKEN", "APIFY_INSTAGRAM_ACTOR_ID", "X_BEARER_TOKEN", "YOUTUBE_API_KEY",
+        "REDDIT_ACCESS_TOKEN", "REDDIT_USER_AGENT",
     ]
     saved = st.session_state.get("connected_tokens", {})
     persistent_meta = {
@@ -166,6 +170,7 @@ def _meta_business_oauth_settings() -> dict:
         "redirect_uri": _secret_value("META_REDIRECT_URI") or APP_PUBLIC_URL,
         "api_version": _secret_value("META_API_VERSION") or "v27.0",
         "config_id": _secret_value("META_LOGIN_CONFIG_ID"),
+        "page_id": _secret_value("META_PAGE_ID") or DEFAULT_META_PAGE_ID,
     }
 
 
@@ -245,7 +250,8 @@ def _handle_meta_business_oauth_callback():
             str(settings["app_secret"]),
             str(settings["redirect_uri"]),
             INSTAGRAM_SEARCH_SOURCE_USERNAME,
-            str(settings["api_version"]), page_id=str(_secret_value("META_PAGE_ID") or "1480081935185042"),
+            str(settings["api_version"]),
+            page_id=str(settings["page_id"]),
         )
         saved = dict(st.session_state.get("connected_tokens", {}))
         saved.update({
@@ -565,7 +571,9 @@ def render_instagram_profile_card(profile: dict):
         )
     source_username = str(profile.get("lookup_source_username") or "").strip().lstrip("@")
     lookup_method = str(profile.get("lookup_method") or "")
-    if lookup_method == "business_discovery" and source_username:
+    if lookup_method == "apify_public_profile":
+        source_note = "Fetched by an unofficial third-party profile-only provider (Apify); counts may be stale or incomplete."
+    elif lookup_method == "business_discovery" and source_username:
         source_note = f"Searched through connected @{source_username} using Meta Business Discovery."
     elif source_username:
         source_note = f"Profile read from the connected Instagram account @{source_username}."
@@ -794,6 +802,7 @@ def _credentials_panel(bundle):
         statuses = [
             ("Instagram Business Discovery", instagram_discovery_ready),
             ("Instagram self-profile login", instagram_self_ready),
+            ("Apify public-profile fallback", bool(credentials.get("APIFY_API_TOKEN"))),
             ("Facebook Pages · Meta", bool(credentials.get("META_ACCESS_TOKEN"))),
             ("X API v2", bool(credentials.get("X_BEARER_TOKEN"))),
             ("YouTube Data API", bool(credentials.get("YOUTUBE_API_KEY"))),
@@ -807,13 +816,13 @@ def _credentials_panel(bundle):
                 st.markdown(f'<div class="status-off">○ {html.escape(label)} · Standby / limited</div>', unsafe_allow_html=True)
         with st.expander("OAuth and API access notes"):
             st.markdown("""
-            - **Instagram:** Sign-in reads the connected professional account. Searches for other accounts run through that source using Meta Business Discovery when configured. Instagram Login by itself cannot search other accounts. Only eligible public Business/Creator usernames are supported; private/personal accounts are unavailable. This app requests profile fields only and does not fetch posts, captions, or images.
+            - **Instagram:** Meta Business Discovery searches eligible public Business/Creator usernames. If `APIFY_API_TOKEN` is configured, an unofficial profile-only Apify actor is the automatic fallback. The searched username is sent to Apify and may use your credits. Private profiles are not accessed; posts, captions, and images are not requested.
             - **Facebook:** the connector supports Pages, not personal profiles.
             - **X / YouTube:** API credentials, quotas, and scopes must be enabled for your developer project.
             - **Reddit:** this app uses OAuth and a descriptive User-Agent.
             - **TikTok / LinkedIn:** official profile APIs do not allow arbitrary public-account lookups from this app.
 
-            API credentials stay server-side in Streamlit Secrets or environment variables. Business Discovery errors return UNKNOWN with an API access explanation; the app does not scrape Instagram pages as a fallback.
+            API credentials stay server-side in Streamlit Secrets or environment variables. Without an available lookup provider, the result stays UNKNOWN.
             """)
 
         st.divider()
@@ -875,9 +884,10 @@ def main():
     check_tab, batch_tab, about_tab = st.tabs(["Check an account", "Batch CSV scanner", "How it works"])
     with check_tab:
         st.markdown("#### Account lookup")
-        st.caption(f"Search source: @{INSTAGRAM_SEARCH_SOURCE_USERNAME}. Enter a target username; the lookup runs through this account for eligible public Business/Creator profiles when Meta Business Discovery is configured.")
+        st.caption("Enter a username. The app fetches profile details automatically through Meta; if Meta cannot return them, it uses the optional public-profile fallback when configured.")
         auth_link = _instagram_authorization_link()
         credentials = get_credentials()
+        apify_ready = bool(credentials.get("APIFY_API_TOKEN"))
         discovery_ready = bool(credentials.get("META_ACCESS_TOKEN") and credentials.get("IG_BUSINESS_ACCOUNT_ID"))
         discovery_source = credentials.get("IG_BUSINESS_USERNAME") or credentials.get("INSTAGRAM_USERNAME")
         if discovery_ready and discovery_source and str(discovery_source).lstrip("@").casefold() == INSTAGRAM_SEARCH_SOURCE_USERNAME.casefold():
@@ -885,8 +895,12 @@ def main():
         elif discovery_ready:
             configured_name = str(discovery_source or "not identified").lstrip("@")
             st.warning(f"Meta Business Discovery is configured for @{configured_name}, but this web app is set to use @{INSTAGRAM_SEARCH_SOURCE_USERNAME}. Connect the correct source account before searching.")
+        elif apify_ready:
+            st.info("Meta is not connected. Public Instagram lookups will use the configured third-party profile service automatically; private profiles are unavailable.")
         else:
             st.info(f"To search other accounts through @{INSTAGRAM_SEARCH_SOURCE_USERNAME}, Meta Business Discovery must be enabled for this professional account and its linked Facebook Page. Instagram Login alone reads only the account that signed in.")
+        if apify_ready:
+            st.warning("Fallback lookup sends the username to Apify, an unofficial provider. Searches may use your Apify credits. Public profiles only; private profiles are not accessed.")
         instagram_self_ready = bool(
             credentials.get("INSTAGRAM_ACCESS_TOKEN")
             and credentials.get("INSTAGRAM_ACCOUNT_ID")
@@ -964,10 +978,15 @@ def main():
             identifier, partial, error = st.session_state["lookup_pending"]
             if identifier.get("platform") == "Instagram":
                 st.error(error)
+                st.info(
+                    "The app fetches profile details automatically. Add APIFY_API_TOKEN in Streamlit Secrets "
+                    "to enable the public-profile fallback when Meta cannot return this account. "
+                    "Only public profile data is supported; private accounts stay unavailable."
+                )
             else:
                 st.warning(error)
-            st.info("Current status: UNKNOWN / LIVE DATA UNAVAILABLE. If you can see this profile, enter its visible header details below to get a screening score.")
-            manual_override_form(identifier, partial, bundle)
+                st.info("Current status: UNKNOWN / LIVE DATA UNAVAILABLE. If you can see this profile, enter its visible header details below to get a screening score.")
+                manual_override_form(identifier, partial, bundle)
 
         if st.session_state.get("manual_result"):
             result, source = st.session_state.pop("manual_result")
@@ -1036,7 +1055,7 @@ def main():
         **Important limitation:** The included labels are synthetic examples, not verified social-media accounts. Validation metrics measure performance on generated data only and do not establish accuracy on live accounts. Profile text and counts can be incomplete, ambiguous, or changed by account owners, so the result is a screening aid rather than proof.
         """)
         st.markdown("#### API coverage")
-        st.markdown(f"Live Instagram searches use @{INSTAGRAM_SEARCH_SOURCE_USERNAME} as the source account through Meta Business Discovery. Instagram Login by itself reads only the account that signed in. Business Discovery supports eligible public Business/Creator target usernames, not private/personal profiles or arbitrary numeric IDs. Facebook Pages, X, YouTube, and Reddit also have limited live lookups when credentials and permissions are configured. If live lookup is unavailable, a user can score profile-header details visible to them. The web cannot bypass platform privacy controls.")
+        st.markdown(f"Live Instagram searches first use @{INSTAGRAM_SEARCH_SOURCE_USERNAME} through Meta Business Discovery. If an Apify API token is configured, the app automatically tries its public profile-only service when Meta cannot return data. That third-party service may consume credits and can be unavailable. Private profiles are not accessed. Facebook Pages, X, YouTube, and Reddit also have limited live lookups when credentials and permissions are configured.")
         st.markdown("For a searched Instagram target, the page requests username, profile name, bio, website, profile picture, follower/following counts, and total media count. Meta may omit some fields; the result card lists what was returned and keeps missing values unavailable. The score uses available profile text and counts. Account age, verification status, privacy status, posts, captions, and images are not analyzed.")
         st.markdown("#### Run locally / deploy")
         st.code("python -m venv .venv\n.venv\\Scripts\\activate  # Windows\npython -m pip install -r requirements.txt\npython generate_data.py\npython train_model.py\nstreamlit run app.py", language="powershell")
