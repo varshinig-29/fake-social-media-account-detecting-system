@@ -184,8 +184,13 @@ def _meta_business_authorization_link() -> str | None:
     )
 
 
+def _oauth_link_button(label: str, url: str) -> None:
+    """Open a provider's OAuth page in a new tab using Streamlit's link widget."""
+    st.link_button(label, url, use_container_width=True)
+
+
 def _same_tab_oauth_button(label: str, url: str) -> None:
-    """Start OAuth in this tab so the callback status replaces this page."""
+    """Keep the Instagram self-profile flow in the current tab."""
     safe_label = html.escape(label)
     safe_url = html.escape(url, quote=True)
     st.markdown(
@@ -200,7 +205,7 @@ def _meta_connect_button(label: str, caption: str) -> None:
     login_link = _meta_business_authorization_link()
     if login_link:
         st.caption(caption)
-        _same_tab_oauth_button(label, login_link)
+        _oauth_link_button(label, login_link)
     else:
         st.info(
             "Meta sign-in needs META_APP_ID, META_APP_SECRET, and "
@@ -778,7 +783,7 @@ def _credentials_panel(bundle):
             st.markdown('<div class="status-off">○ Instagram Business Discovery · Not connected</div>', unsafe_allow_html=True)
             _meta_connect_button(
                 "Connect Meta account for profile search",
-                "Meta returns to this tab after approval. The sign-in link refreshes automatically.",
+                "Meta opens in a new tab. Approve there; the app connection status appears in that tab.",
             )
         if oauth_link and not instagram_self_ready:
             st.caption("Optional: Instagram Login reads only the account that signs in; it cannot search other profiles.")
@@ -892,7 +897,7 @@ def main():
         if not discovery_ready:
             _meta_connect_button(
                 "Connect Meta account to search profiles",
-                "Meta returns to this tab after approval. The sign-in link refreshes automatically. This app reads profile fields only; it does not fetch posts or insights.",
+                "Meta opens in a new tab. Approve there; the app connection status appears in that tab. This app reads profile fields only; it does not fetch posts or insights.",
             )
         if auth_link and not instagram_self_ready:
             st.caption("Optional: Instagram Login connects only its own profile. It cannot search other accounts.")
