@@ -1,4 +1,4 @@
-"""Meta Login helpers for connecting an Instagram Business Discovery source."""
+ """Meta Login helpers for connecting an Instagram Business Discovery source."""
 
 from __future__ import annotations
 
@@ -152,7 +152,7 @@ def complete_login(
     app_secret: str,
     redirect_uri: str,
     source_username: str,
-    api_version: str = "v27.0",
+        api_version: str = "v27.0", *, page_id: str | None = None,
 ) -> dict:
     """Exchange OAuth code and find the source Instagram account linked to a Page."""
     token_payload = _request_json(
@@ -210,6 +210,29 @@ def complete_login(
         if not next_url:
             break
         params = {}
+
+    # Some Business Login configurations return an empty /me/accounts list
+    # even after the user selected a Page. If this app has a known Page ID,
+    # read that Page directly with the same user token. The Page API documents
+    # this as valid when the user can perform the required Page tasks.
+    direct_page = None
+    direct_page_error = None
+    configured_page_id = str(page_id or "").strip()
+    if configured_page_id and all(str(page.get("id") or "") != configured_page_id for page in pages):
+        try:
+            direct_page = _request_json(
+                "GET",
+                f"https://graph.facebook.com/{api_version}/{configured_page_id}",
+                params={
+                    "fields": f"id,name,access_token,{linked_fields}",
+                    "access_token": user_token,
+                },
+                message="Meta login worked, but the app could not read the selected Facebook Page. Confirm that you approved this Page and your Facebook profile has Page access.",
+            )
+            if direct_page.get("id"):
+                pages.append(direct_page)
+        except MetaOAuthError as exc:
+            direct_page_error = exc
 
     def linked_accounts(page: dict) -> list[dict]:
         fields = (
@@ -290,6 +313,15 @@ def complete_login(
             break
 
     if not found:
+        if direct_page_error and not pages:
+            raise MetaOAuthError(
+                "Meta login succeeded, but the app could not read your selected Facebook Page. Reconnect and approve the Fake Social Media Account Detecting System Page; confirm your Facebook profile has full Page access."
+            ) from direct_page_error
+        if direct_page:
+            raise MetaOAuthError(
+                f"Meta read the selected Facebook Page, but did not find @{source_username.lstrip('@')} linked to it as a professional Instagram account. In Page settings, confirm this exact Instagram account is linked, then reconnect."
+            )
+
         raise MetaOAuthError(
             f"Meta login succeeded, and {len(pages)} Page(s) were approved, but Meta did not return @{source_username.lstrip('@')} as a linked Instagram account. In Facebook Page settings, confirm this exact Instagram account is linked to the approved Page and your Facebook profile has Page task access. Then reconnect."
         )
