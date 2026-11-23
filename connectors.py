@@ -37,13 +37,13 @@ class APIResponseError(RuntimeError):
 @lru_cache(maxsize=128)
 def _apify_profile_lookup(actor_id: str, token: str, username: str):
     """Cache one-profile lookups for this app process to avoid repeat charges."""
-    endpoint = f"https://api.apify.com/v2/acts/{actor_id}/run-sync-get-dataset-items"
+    endpoint = f"https://api.apify.com/v2/actors/{actor_id}/run-sync-get-dataset-items"
     response = requests.post(
         endpoint,
-        params={"clean": "true", "limit": 1, "waitForFinish": 120},
+        params={"clean": "true", "maxItems": 1, "timeout": 120},
         headers={"Authorization": f"Bearer {token}"},
         json={"usernames": [username]},
-        timeout=125,
+        timeout=130,
     )
     response.raise_for_status()
     payload = response.json()
@@ -299,14 +299,26 @@ class SocialConnectors:
         try:
             rows = _apify_profile_lookup(actor_id, token, target)
         except requests.HTTPError as exc:
-            status = getattr(getattr(exc, "response", None), "status_code", None)
+            response = getattr(exc, "response", None)
+            status = getattr(response, "status_code", None)
             if status in {401, 403}:
                 raise RuntimeError("The profile lookup service rejected its API token or actor access.") from exc
+            if status == 402:
+                raise RuntimeError("Apify needs available credits or billing to run this lookup.") from exc
+            if status == 404:
+                raise RuntimeError("Apify could not find this actor. Check APIFY_INSTAGRAM_ACTOR_ID in Secrets.") from exc
+            if status in {400, 422}:
+                raise RuntimeError("Apify rejected the request. Check the actor ID and its input format.") from exc
+            if status in {408, 504}:
+                raise RuntimeError("The Apify actor timed out. Try again later.") from exc
             if status == 429:
                 raise RuntimeError("Profile lookup limit reached. Try again later.") from exc
-            raise RuntimeError("The profile lookup service could not fetch this account.") from exc
+            if status and status >= 500:
+                raise RuntimeError("Apify is temporarily unavailable. Try again later.") from exc
+            suffix = f" (HTTP {status})" if status else ""
+            raise RuntimeError(f"Apify could not complete this lookup{suffix}. Check the actor run in Apify.") from exc
         except requests.RequestException as exc:
-            raise RuntimeError("The profile lookup service is temporarily unavailable.") from exc
+            raise RuntimeError("The Apify request timed out or the service is temporarily unavailable.") from exc
 
         if not isinstance(rows, list) or not rows:
             raise RuntimeError("Account not found or unavailable. Check the username and try again.")
