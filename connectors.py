@@ -40,19 +40,10 @@ def _apify_profile_lookup(actor_id: str, token: str, username: str):
     endpoint = f"https://api.apify.com/v2/acts/{actor_id}/run-sync-get-dataset-items"
     response = requests.post(
         endpoint,
-        # Apify's synchronous endpoint uses `timeout` (up to 300 seconds),
-        # not `waitForFinish`. Keep the run to one result and one lookup.
-        params={"clean": "true", "limit": 1, "timeout": 300, "maxItems": 1},
+        params={"clean": "true", "limit": 1, "waitForFinish": 120},
         headers={"Authorization": f"Bearer {token}"},
-        json={
-            "usernames": [username],
-            "maxItems": 1,
-            "proxyConfiguration": {
-                "useApifyProxy": True,
-                "apifyProxyGroups": ["RESIDENTIAL"],
-            },
-        },
-        timeout=310,
+        json={"usernames": [username]},
+        timeout=125,
     )
     response.raise_for_status()
     payload = response.json()
@@ -313,20 +304,6 @@ class SocialConnectors:
                 raise RuntimeError("The profile lookup service rejected its API token or actor access.") from exc
             if status == 429:
                 raise RuntimeError("Profile lookup limit reached. Try again later.") from exc
-            if status == 402:
-                raise RuntimeError("Apify has no available credits or requires billing for this lookup. Check Apify usage and billing.") from exc
-            if status == 404:
-                raise RuntimeError("The Apify actor was not found. Check APIFY_INSTAGRAM_ACTOR_ID in Streamlit Secrets.") from exc
-            if status == 408:
-                raise RuntimeError("Apify timed out while fetching this public profile. Try again later.") from exc
-            if status == 409:
-                raise RuntimeError("The Apify actor is busy. Wait briefly, then try again.") from exc
-            if status in {400, 422}:
-                raise RuntimeError("Apify rejected the lookup request. Check the actor input or its latest run log.") from exc
-            if status and status >= 500:
-                raise RuntimeError("The Apify profile service is temporarily failing. Try again later.") from exc
-            if status:
-                raise RuntimeError(f"Apify lookup failed (HTTP {status}). Check the latest Apify run log.") from exc
             raise RuntimeError("The profile lookup service could not fetch this account.") from exc
         except requests.RequestException as exc:
             raise RuntimeError("The profile lookup service is temporarily unavailable.") from exc
