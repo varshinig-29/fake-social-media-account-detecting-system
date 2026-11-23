@@ -90,6 +90,8 @@ def authorization_url(
     redirect_uri: str,
     session_nonce: str,
     api_version: str = "v27.0",
+    *,
+    config_id: str,
 ) -> str:
     state = create_state(app_secret, session_nonce)
     _remember_pending_state(state, session_nonce)
@@ -97,9 +99,15 @@ def authorization_url(
         "client_id": app_id,
         "redirect_uri": redirect_uri,
         "response_type": "code",
-        "scope": "instagram_basic,instagram_manage_insights,pages_read_engagement,pages_show_list",
         "state": state,
     }
+    # Facebook Login for Business configurations carry the approved asset and
+    # permission set. Meta recommends config_id instead of requesting scopes
+    # directly; direct scopes caused this app's invalid-scope login error.
+    if not config_id.strip():
+        raise ValueError("Set META_LOGIN_CONFIG_ID to a Facebook Login for Business configuration.")
+    params["config_id"] = config_id.strip()
+    params["override_default_response_type"] = "true"
     return f"https://www.facebook.com/{api_version}/dialog/oauth?{urlencode(params)}"
 
 

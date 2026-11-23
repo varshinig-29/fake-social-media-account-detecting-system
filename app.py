@@ -155,12 +155,13 @@ def _meta_business_oauth_settings() -> dict:
         "app_secret": _secret_value("META_APP_SECRET"),
         "redirect_uri": _secret_value("META_REDIRECT_URI") or APP_PUBLIC_URL,
         "api_version": _secret_value("META_API_VERSION") or "v27.0",
+        "config_id": _secret_value("META_LOGIN_CONFIG_ID"),
     }
 
 
 def _meta_business_authorization_link() -> str | None:
     settings = _meta_business_oauth_settings()
-    if not settings["app_id"] or not settings["app_secret"]:
+    if not settings["app_id"] or not settings["app_secret"] or not settings["config_id"]:
         return None
     session_nonce = st.session_state.setdefault("meta_oauth_nonce", py_secrets.token_urlsafe(24))
     return meta_authorization_url(
@@ -169,6 +170,7 @@ def _meta_business_authorization_link() -> str | None:
         str(settings["redirect_uri"]),
         str(session_nonce),
         str(settings["api_version"]),
+        config_id=str(settings["config_id"]),
     )
 
 
@@ -742,7 +744,7 @@ def _credentials_panel(bundle):
                 st.caption("Meta will return to this tab after approval. Wait for the Connected status; the app will find the professional Instagram account linked to one of your Pages.")
                 _same_tab_oauth_button("Connect Meta account for profile search", meta_login_link)
             else:
-                st.info("For in-page Meta sign-in, the app owner must add META_APP_ID and META_APP_SECRET to Streamlit Secrets and enable Facebook Login for Business. Never enter your Instagram password here or in chat.")
+                st.info("Meta connection needs META_APP_ID, META_APP_SECRET, and META_LOGIN_CONFIG_ID in Streamlit Secrets. Never enter your Instagram password here or in chat.")
         if oauth_link and not instagram_self_ready:
             st.caption("Optional: Instagram Login reads only the account that signs in; it cannot search other profiles.")
             _same_tab_oauth_button("Connect own Instagram profile", oauth_link)
@@ -856,7 +858,7 @@ def main():
                 st.caption("Meta will return to this tab after approval. Wait for the Connected status. This app reads profile fields only; it does not fetch posts or insights.")
                 _same_tab_oauth_button("Connect Meta account to search profiles", meta_login_link)
             else:
-                st.info("To connect your source account here, the app owner must add META_APP_ID and META_APP_SECRET to Streamlit Secrets and enable Facebook Login for Business. Never enter your Instagram password here.")
+                st.info("To connect the search source, configure META_APP_ID, META_APP_SECRET, and META_LOGIN_CONFIG_ID in Streamlit Secrets. Never enter your Instagram password here.")
         if auth_link and not instagram_self_ready:
             st.caption("Optional: Instagram Login connects only its own profile. It cannot search other accounts.")
             _same_tab_oauth_button("Connect own Instagram profile", auth_link)
@@ -865,7 +867,7 @@ def main():
             st.markdown(f"""
             Searches use **@{INSTAGRAM_SEARCH_SOURCE_USERNAME}** as the connected source. For another account, Meta Business Discovery can return the target's **username, profile name, bio, website, profile picture, follower count, following count, and total post/media count** when available. Some fields may be unavailable.
 
-            Before search, Meta login requests `instagram_basic`, `instagram_manage_insights`, `pages_read_engagement`, and `pages_show_list`. Meta requires these scopes for account discovery. The app uses the token to identify your linked source account and read target profile fields; it does not request insight metrics or fetch posts, captions, or images. The screening score uses available **username/name/bio patterns, follower/following counts, post count, profile-picture presence, and website presence**. Only eligible public Business/Creator target usernames are searchable; private/personal accounts and numeric IDs are not supported.
+            Meta login uses the app's saved Facebook Login for Business configuration. The app reads only the profile fields needed for screening; it does not fetch posts, captions, images, or insight metrics. The screening score uses available **username/name/bio patterns, follower/following counts, post count, profile-picture presence, and website presence**. Only eligible public Business/Creator target usernames are searchable; private/personal accounts and numeric IDs are not supported.
             """)
 
         oauth_notice = st.session_state.pop("instagram_oauth_notice", None)
