@@ -315,7 +315,7 @@ def complete_login(
     if not found:
         if direct_page_error and not pages:
             raise MetaOAuthError(
-                "Meta login succeeded, but the app could not read your selected Facebook Page. Reconnect and approve the Fake Social Media Account Detecting System Page; confirm your Facebook profile has full Page access."
+                f"Meta could not read Facebook Page {configured_page_id}. Meta error: {direct_page_error}. Confirm Page ID and Page access, then reconnect."
             ) from direct_page_error
         if direct_page:
             raise MetaOAuthError(
