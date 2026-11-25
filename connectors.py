@@ -10,6 +10,7 @@ import json
 import math
 import re
 import statistics
+import time
 from functools import lru_cache
 from datetime import datetime, timezone
 from urllib.parse import unquote, urlparse
@@ -35,8 +36,8 @@ class APIResponseError(RuntimeError):
 
 
 @lru_cache(maxsize=128)
-def _apify_profile_lookup(actor_id: str, token: str, username: str):
-    """Cache one-profile lookups for this app process to avoid repeat charges."""
+def _apify_profile_lookup(actor_id: str, token: str, username: str, cache_key: int):
+    """Cache profile lookups briefly to avoid repeat charges without stale flags."""
     endpoint = f"https://api.apify.com/v2/actors/{actor_id}/run-sync-get-dataset-items"
     response = requests.post(
         endpoint,
@@ -297,7 +298,10 @@ class SocialConnectors:
             raise RuntimeError("The configured Instagram profile lookup actor ID is invalid.")
 
         try:
-            rows = _apify_profile_lookup(actor_id, token, target)
+            # Refresh cached results every five minutes. A private flag can be
+            # stale if Instagram temporarily blocks the actor or the account
+            # recently changed visibility.
+            rows = _apify_profile_lookup(actor_id, token, target, int(time.time() // 300))
         except requests.HTTPError as exc:
             response = getattr(exc, "response", None)
             status = getattr(response, "status_code", None)
@@ -331,7 +335,25 @@ class SocialConnectors:
             raise RuntimeError("The lookup service returned a different username; no score was created.")
         private = data.get("isPrivate", data.get("is_private", False))
         if private is True or str(private).strip().lower() in {"true", "1", "yes"}:
-            raise RuntimeError("This Instagram profile is private. The app does not retrieve private-account data.")
+            # Do one uncached recheck before refusing the profile. Instagram
+            # blocks and stale actor responses can otherwise look like privacy.
+            try:
+                fresh_rows = _apify_profile_lookup(actor_id, token, target, int(time.time()))
+            except (RuntimeError, requests.RequestException):
+                fresh_rows = []
+            fresh_data = fresh_rows[0] if fresh_rows and isinstance(fresh_rows[0], dict) else None
+            if fresh_data and not fresh_data.get("error"):
+                data = fresh_data
+                returned_username = str(
+                    data.get("username") or data.get("userName") or target
+                ).strip().lstrip("@")
+                if returned_username.casefold() != target.casefold():
+                    raise RuntimeError("The lookup service returned a different username; no score was created.")
+                private = data.get("isPrivate", data.get("is_private", False))
+            if private is True or str(private).strip().lower() in {"true", "1", "yes"}:
+                raise RuntimeError(
+                    "The lookup provider reports this profile as private or blocked. If it is public, this may be a temporary or stale result; try again later. The app will not score a profile marked private."
+                )
 
         bio = data.get("biography") or data.get("bio") or ""
         picture = (
