@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import hashlib
 import math
 import os
 import re
@@ -141,16 +142,7 @@ def get_credentials() -> dict:
         "REDDIT_ACCESS_TOKEN", "REDDIT_USER_AGENT",
     ]
     saved = st.session_state.get("connected_tokens", {})
-    persistent_meta = {
-        "META_ACCESS_TOKEN", "IG_BUSINESS_ACCOUNT_ID", "IG_BUSINESS_USERNAME",
-        "INSTAGRAM_SEARCH_SOURCE_USERNAME",
-    }
-    return {
-        name: (_secret_value(name) or saved.get(name))
-        if name in persistent_meta
-        else (saved.get(name) or _secret_value(name))
-        for name in names
-    }
+    return {name: (saved.get(name) or _secret_value(name)) for name in names}
 
 
 def _instagram_oauth_settings() -> dict:
@@ -234,6 +226,18 @@ def _handle_meta_business_oauth_callback():
     if not state.startswith("meta.") or (not code and not provider_error):
         return
 
+    # OAuth codes are single-use. Remove the code from the URL before making
+    # network calls, and remember its digest so a Streamlit rerun cannot redeem
+    # the same code twice.
+    fingerprint = hashlib.sha256(f"{state}\0{code}\0{provider_error}".encode()).hexdigest()
+    if st.session_state.get("meta_oauth_callback_fingerprint") == fingerprint:
+        return
+    st.session_state["meta_oauth_callback_fingerprint"] = fingerprint
+    try:
+        st.query_params.clear()
+    except Exception:
+        pass
+
     settings = _meta_business_oauth_settings()
     try:
         if not settings["app_id"] or not settings["app_secret"]:
@@ -275,10 +279,6 @@ def _handle_meta_business_oauth_callback():
         )
 
     st.session_state["meta_oauth_nonce"] = py_secrets.token_urlsafe(24)
-    try:
-        st.query_params.clear()
-    except Exception:
-        pass
     st.rerun()
 
 
@@ -964,7 +964,7 @@ def main():
     check_tab, about_tab = st.tabs(["Check an account", "How it works"])
     with check_tab:
         st.markdown("#### Account lookup")
-        st.caption("Enter a username. The app fetches profile details automatically through Meta; if Meta cannot return them, it uses the optional public-profile fallback when configured.")
+        st.caption("Enter a username. The app tries Meta, then the configured public-profile service. Some public profiles may still be unavailable because providers limit access.")
         auth_link = _instagram_authorization_link()
         credentials = get_credentials()
         apify_ready = bool(credentials.get("APIFY_API_TOKEN"))

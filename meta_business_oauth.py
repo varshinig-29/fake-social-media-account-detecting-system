@@ -18,6 +18,12 @@ import requests
 class MetaOAuthError(RuntimeError):
     """Safe-to-display Meta login or account-discovery error."""
 
+    def __init__(self, message: str, *, code=None, subcode=None, trace=None):
+        super().__init__(message)
+        self.code = code
+        self.subcode = subcode
+        self.trace = trace
+
 
 _pending_states: dict[str, tuple[str, int]] = {}
 _pending_states_lock = threading.Lock()
@@ -136,12 +142,12 @@ def _request_json(method: str, url: str, *, params: dict, message: str) -> dict:
             elif str(code) in {"101", "102"}:
                 hint = "Check that META_APP_ID and META_APP_SECRET belong to the same Meta app."
             elif str(code) == "190":
-                hint = "The login code expired or was already used. Start a new connection."
+                hint = "Meta rejected the access token as expired, revoked, or invalid. If this happens right after login, check the app's token exchange and permissions."
             else:
                 hint = "Check that the Meta app ID and secret match, and that the exact redirect URL is registered."
 
             suffix = f" ({', '.join(details)})" if details else ""
-            raise MetaOAuthError(f"{message}{suffix} {hint}")
+            raise MetaOAuthError(f"{message}{suffix} {hint}", code=code, subcode=subcode, trace=trace)
         raise MetaOAuthError(message)
     return payload
 
@@ -172,46 +178,81 @@ def complete_login(
     if not short_token:
         raise MetaOAuthError("Meta did not return an access token. Please connect again.")
 
-    # Keep a long-lived user token in this Streamlit session, never in source code.
-    long_payload = _request_json(
-        "GET",
-        f"https://graph.facebook.com/{api_version}/oauth/access_token",
-        params={
-            "grant_type": "fb_exchange_token",
-            "client_id": app_id,
-            "client_secret": app_secret,
-            "fb_exchange_token": short_token,
-        },
-        message="Meta sign-in worked, but the secure token exchange failed. Please connect again.",
-    )
-    user_token = long_payload.get("access_token") or short_token
+    # Try the long-lived token first, but keep the one-use login token as a
+    # fallback. Some Business Login configurations return a valid user token
+    # that cannot be exchanged with the standard Facebook Login flow.
+    long_payload = {}
+    long_token = ""
+    try:
+        long_payload = _request_json(
+            "GET",
+            f"https://graph.facebook.com/{api_version}/oauth/access_token",
+            params={
+                "grant_type": "fb_exchange_token",
+                "client_id": app_id,
+                "client_secret": app_secret,
+                "fb_exchange_token": short_token,
+            },
+            message="Meta sign-in worked, but the secure token exchange failed.",
+        )
+        long_token = str(long_payload.get("access_token") or "")
+    except MetaOAuthError:
+        # Continue with the freshly issued token and let the Page request decide
+        # whether this Login for Business configuration supports it.
+        pass
+
+    token_candidates = []
+    for candidate in (long_token, str(short_token)):
+        if candidate and candidate not in token_candidates:
+            token_candidates.append(candidate)
+    if not token_candidates:
+        raise MetaOAuthError("Meta did not return a usable access token. Please connect again.")
 
     target = source_username.strip().lstrip("@").casefold()
-    next_url = f"https://graph.facebook.com/{api_version}/me/accounts"
     linked_fields = (
         "instagram_business_account{id,username},"
         "connected_instagram_account{id,username},"
         "connected_page_backed_instagram_account{id,username}"
     )
-    params = {
-        # Include the Page token because some Page-linked Instagram fields need it.
-        "fields": f"id,name,access_token,{linked_fields}",
-        "limit": 100,
-        "access_token": user_token,
-    }
     pages = []
-    for _ in range(10):
-        pages_payload = _request_json(
-            "GET",
-            next_url,
-            params=params,
-            message="Meta connected, but the app could not list Pages. Approve Page list access and connect the Page linked to your Instagram professional account.",
-        )
-        pages.extend(page for page in pages_payload.get("data", []) if isinstance(page, dict))
-        next_url = (pages_payload.get("paging") or {}).get("next")
-        if not next_url:
+    page_list_errors = []
+    page_list_succeeded = False
+    selected_user_token = token_candidates[0]
+    for candidate_token in token_candidates:
+        candidate_pages = []
+        next_url = f"https://graph.facebook.com/{api_version}/me/accounts"
+        params = {
+            "fields": "id,name,access_token,tasks",
+            "limit": 100,
+            "access_token": candidate_token,
+        }
+        try:
+            for _ in range(10):
+                pages_payload = _request_json(
+                    "GET",
+                    next_url,
+                    params=params,
+                    message="Meta connected, but the app could not list Pages. Approve Page list access and connect the Page linked to your Instagram professional account.",
+                )
+                page_list_succeeded = True
+                candidate_pages.extend(
+                    page for page in pages_payload.get("data", []) if isinstance(page, dict)
+                )
+                next_url = (pages_payload.get("paging") or {}).get("next")
+                if not next_url:
+                    break
+                params = {}
+        except MetaOAuthError as exc:
+            page_list_errors.append(exc)
+            continue
+        if candidate_pages:
+            pages = candidate_pages
+            selected_user_token = candidate_token
             break
-        params = {}
+        # Try the other token too; Login for Business may issue a token whose
+        # Page list differs from the standard long-lived token.
+        pages = candidate_pages
+        selected_user_token = candidate_token
 
     # Some Business Login configurations return an empty /me/accounts list
     # even after the user selected a Page. If this app has a known Page ID,
@@ -219,22 +260,28 @@ def complete_login(
     # this as valid when the user can perform the required Page tasks.
     direct_page = None
     direct_page_error = None
+    direct_page_token = None
     configured_page_id = str(page_id or "").strip()
     if configured_page_id and all(str(page.get("id") or "") != configured_page_id for page in pages):
-        try:
-            direct_page = _request_json(
-                "GET",
-                f"https://graph.facebook.com/{api_version}/{configured_page_id}",
-                params={
-                    "fields": f"id,name,access_token,{linked_fields}",
-                    "access_token": user_token,
-                },
-                message="Meta login worked, but the app could not read the selected Facebook Page. Confirm that you approved this Page and your Facebook profile has Page access.",
-            )
-            if direct_page.get("id"):
-                pages.append(direct_page)
-        except MetaOAuthError as exc:
-            direct_page_error = exc
+        for candidate_token in token_candidates:
+            try:
+                candidate_page = _request_json(
+                    "GET",
+                    f"https://graph.facebook.com/{api_version}/{configured_page_id}",
+                    params={
+                        "fields": f"id,name,access_token,{linked_fields}",
+                        "access_token": candidate_token,
+                    },
+                    message="Meta login worked, but the app could not read the selected Facebook Page. Confirm that you approved this Page and your Facebook profile has Page access.",
+                )
+                if candidate_page.get("id"):
+                    direct_page = candidate_page
+                    direct_page_token = candidate_token
+                    selected_user_token = candidate_token
+                    pages.append(candidate_page)
+                    break
+            except MetaOAuthError as exc:
+                direct_page_error = exc
 
     def linked_accounts(page: dict) -> list[dict]:
         fields = (
@@ -274,7 +321,10 @@ def complete_login(
     for page in pages:
         page_id = str(page.get("id") or "")
         page_token = str(page.get("access_token") or "")
-        tokens = [user_token, page_token]
+        tokens = []
+        for candidate_token in (selected_user_token, direct_page_token, page_token, *token_candidates):
+            if candidate_token and candidate_token not in tokens:
+                tokens.append(candidate_token)
         accounts = linked_accounts(page)
 
         # Fetch the Page directly too; Meta can omit linked-account fields from
@@ -307,7 +357,7 @@ def complete_login(
                     "page_name": str(page.get("name") or ""),
                     "account_id": account_id,
                     "username": username,
-                    "token": user_token,
+                    "token": selected_user_token,
                     "expires_in": long_payload.get("expires_in"),
                 }
                 break
@@ -323,7 +373,23 @@ def complete_login(
             raise MetaOAuthError(
                 f"Meta read the selected Facebook Page, but did not find @{source_username.lstrip('@')} linked to it as a professional Instagram account. In Page settings, confirm this exact Instagram account is linked, then reconnect."
             )
+        if not pages and page_list_errors and not page_list_succeeded:
+            last_error = page_list_errors[-1]
+            if (
+                len(page_list_errors) == len(token_candidates)
+                and all(getattr(error, "code", None) == 190 for error in page_list_errors)
+            ):
+                detail = "Meta rejected the available access token(s) as invalid or expired. Check the app's token exchange."
+            else:
+                detail = "Check that pages_show_list and pages_read_engagement were approved. If this Page belongs to a Business Portfolio, Meta may also require business_management access."
+            raise MetaOAuthError(
+                f"Meta login succeeded, but no Facebook Pages were readable. {detail}"
+            ) from last_error
+        if not pages:
+            raise MetaOAuthError(
+                "Meta login succeeded, but returned no Facebook Pages. Confirm that you selected the Page and approved pages_show_list and pages_read_engagement. If the Page is managed by a Business Portfolio, Meta may also require business_management access."
+            )
         raise MetaOAuthError(
-            f"Meta login succeeded, and {len(pages)} Page(s) were approved, but Meta did not return @{source_username.lstrip('@')} as a linked Instagram account. In Facebook Page settings, confirm this exact Instagram account is linked to the approved Page and your Facebook profile has Page task access. Then reconnect."
+            f"Meta login succeeded, and {len(pages)} Page(s) were readable, but Meta did not return @{source_username.lstrip('@')} as a linked professional Instagram account. Confirm the exact Instagram account is linked to one of those Pages and your Facebook profile has Page task access."
         )
     return found
