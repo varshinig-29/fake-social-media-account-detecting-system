@@ -7,36 +7,37 @@ import streamlit as st
 from train_model import load_or_train_model
 from features import build_features, MODEL_FEATURES
 
-
-# ==================================================
-# PATH CONFIGURATION
-# ==================================================
-
-BASE_DIR = Path(__file__).resolve().parent
-
-MODEL_PATH = BASE_DIR / "models" / "fake_detector_pipeline.pkl"
-HISTORY_PATH = BASE_DIR / "data" / "detection_history.csv"
-
-
-# ==================================================
-# STREAMLIT CONFIGURATION
-# ==================================================
-
-st.set_page_config(
-    page_title="SocialShield | Account Checker",
-    page_icon="🛡️",
-    layout="wide",
-    initial_sidebar_state="expanded"
+from supabase_db import (
+    register_user,
+    login_user,
+    logout_user,
+    get_current_user,
+    save_detection,
+    get_detection_history,
+    delete_detection_history
 )
 
 
-# ==================================================
-# CUSTOM CSS
-# ==================================================
+# =====================================================
+# CONFIGURATION
+# =====================================================
+
+BASE_DIR = Path(__file__).resolve().parent
+MODEL_PATH = BASE_DIR / "models" / "fake_detector_pipeline.pkl"
+
+st.set_page_config(
+    page_title="SocialShield",
+    page_icon="🛡️",
+    layout="wide"
+)
+
+
+# =====================================================
+# DESIGN
+# =====================================================
 
 st.markdown("""
 <style>
-
 @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap');
 
 html, body, [class*="css"] {
@@ -45,9 +46,9 @@ html, body, [class*="css"] {
 
 .stApp {
     background:
-    radial-gradient(circle at 12% 8%, rgba(28,120,120,.22), transparent 28%),
-    radial-gradient(circle at 88% 18%, rgba(98,73,180,.22), transparent 30%),
-    linear-gradient(135deg,#07111f,#101b2c,#091421);
+        radial-gradient(circle at 12% 8%, rgba(28,120,120,.22), transparent 28%),
+        radial-gradient(circle at 88% 18%, rgba(98,73,180,.22), transparent 30%),
+        linear-gradient(135deg,#07111f,#101b2c,#091421);
     color: #edf5ff;
 }
 
@@ -65,17 +66,12 @@ h1, h2, h3 {
     padding: 28px 30px;
     border: 1px solid #29465b;
     border-radius: 22px;
-    background: linear-gradient(
-        120deg,
-        rgba(18,50,66,.92),
-        rgba(30,34,67,.88)
-    );
+    background: linear-gradient(120deg, rgba(18,50,66,.92), rgba(30,34,67,.88));
     margin-bottom: 22px;
 }
 
 .hero p {
     color: #b7c8dc;
-    font-size: 1rem;
 }
 
 .metric-card {
@@ -93,11 +89,13 @@ h1, h2, h3 {
 
 .metric-value {
     color: #f4f8ff;
-    font-size: 1.35rem;
+    font-size: 1.25rem;
     font-weight: 700;
+    overflow-wrap: anywhere;
 }
 
-div.stButton > button {
+div.stButton > button,
+div.stFormSubmitButton > button {
     border-radius: 12px;
     border: 0;
     background: linear-gradient(90deg,#21b6a8,#5478e8);
@@ -112,122 +110,180 @@ div[data-testid="stForm"] {
     border: 1px solid #294157;
     border-radius: 18px;
 }
-
 </style>
 """, unsafe_allow_html=True)
 
 
-# ==================================================
-# MODEL LOADING
-# ==================================================
+# =====================================================
+# MODEL
+# =====================================================
 
 @st.cache_resource
 def get_model():
+    MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
 
-    MODEL_PATH.parent.mkdir(
-        parents=True,
-        exist_ok=True
-    )
+    loaded_model = load_or_train_model(MODEL_PATH)
 
-    try:
-        loaded_model = load_or_train_model(MODEL_PATH)
+    for method in ["predict", "predict_proba"]:
+        if not callable(getattr(loaded_model, method, None)):
+            raise TypeError(f"Model is missing {method}().")
 
-        required_methods = [
-            "predict",
-            "predict_proba"
-        ]
+    if not hasattr(loaded_model, "classes_"):
+        raise TypeError("Model does not contain classes_.")
 
-        for method in required_methods:
-            if not callable(getattr(loaded_model, method, None)):
-                raise TypeError(
-                    f"Model is missing required method: {method}"
-                )
+    if len(loaded_model.classes_) < 2:
+        raise ValueError("Model must contain at least two classes.")
 
-        if not hasattr(loaded_model, "classes_"):
-            raise TypeError(
-                "Model does not contain classes_."
+    if (
+        hasattr(loaded_model, "n_features_in_")
+        and loaded_model.n_features_in_ != len(MODEL_FEATURES)
+    ):
+        raise ValueError("Model feature count does not match MODEL_FEATURES.")
+
+    return loaded_model
+
+
+def is_suspicious_prediction(value):
+    """Interpret the model's positive class."""
+
+    normalized = str(value).strip().lower()
+
+    return normalized in {
+        "1",
+        "fake",
+        "suspicious",
+        "potentially suspicious",
+        "potentially_suspicious"
+    }
+
+
+# =====================================================
+# LOGIN / REGISTER
+# =====================================================
+
+def authentication_page():
+    st.markdown("""
+    <div class="hero">
+        <h1>🛡️ Welcome to SocialShield</h1>
+        <p>Sign in or create an account to analyze profiles and save your scan history.</p>
+    </div>
+    """, unsafe_allow_html=True)
+
+    login_tab, register_tab = st.tabs(["Login", "Create account"])
+
+    with login_tab:
+        with st.form("login_form"):
+            email = st.text_input("Email address", key="login_email")
+            password = st.text_input(
+                "Password",
+                type="password",
+                key="login_password"
+            )
+            login_submit = st.form_submit_button(
+                "Login",
+                use_container_width=True
             )
 
-        if len(loaded_model.classes_) < 2:
-            raise ValueError(
-                "Model must contain at least two classes."
+        if login_submit:
+            if not email.strip() or not password:
+                st.error("Enter your email and password.")
+            else:
+                try:
+                    login_user(email.strip(), password)
+                    st.success("Login successful!")
+                    st.rerun()
+                except Exception as error:
+                    st.error(f"Login failed: {error}")
+
+    with register_tab:
+        with st.form("register_form"):
+            new_email = st.text_input("Email address", key="register_email")
+            new_password = st.text_input(
+                "Password",
+                type="password",
+                key="register_password"
+            )
+            confirm_password = st.text_input(
+                "Confirm password",
+                type="password"
             )
 
-        if (
-            hasattr(loaded_model, "n_features_in_")
-            and loaded_model.n_features_in_ != len(MODEL_FEATURES)
-        ):
-            raise ValueError(
-                "Model feature count does not match MODEL_FEATURES."
+            register_submit = st.form_submit_button(
+                "Create account",
+                use_container_width=True
             )
 
-        return loaded_model
+        if register_submit:
+            if not new_email.strip() or not new_password:
+                st.error("Enter an email address and password.")
+            elif new_password != confirm_password:
+                st.error("The passwords do not match.")
+            elif len(new_password) < 8:
+                st.error("Use a password with at least 8 characters.")
+            else:
+                try:
+                    response = register_user(
+                        new_email.strip(),
+                        new_password
+                    )
 
-    except Exception as error:
-        st.error(f"Model loading or training failed: {error}")
-        st.stop()
+                    if response.session:
+                        st.success("Account created. You are now logged in.")
+                        st.rerun()
+                    else:
+                        st.success(
+                            "Account created. Check your email for a "
+                            "verification link, then return here to log in."
+                        )
 
-
-model = get_model()
-
-
-# ==================================================
-# SAVE ANALYSIS HISTORY
-# ==================================================
-
-def save_history(row):
-
-    try:
-        HISTORY_PATH.parent.mkdir(
-            parents=True,
-            exist_ok=True
-        )
-
-        new_record = pd.DataFrame([row])
-
-        if HISTORY_PATH.exists():
-
-            new_record.to_csv(
-                HISTORY_PATH,
-                mode="a",
-                header=False,
-                index=False
-            )
-
-        else:
-
-            new_record.to_csv(
-                HISTORY_PATH,
-                index=False
-            )
-
-    except Exception as error:
-        st.warning(f"Could not save history: {error}")
+                except Exception as error:
+                    st.error(f"Registration failed: {error}")
 
 
-# ==================================================
-# SIDEBAR NAVIGATION
-# ==================================================
+# =====================================================
+# REQUIRE LOGIN
+# =====================================================
+
+if not get_current_user():
+    authentication_page()
+    st.stop()
+
+
+# =====================================================
+# LOAD MODEL
+# =====================================================
+
+try:
+    model = get_model()
+except Exception as error:
+    st.error(f"Model loading or training failed: {error}")
+    st.stop()
+
+
+# =====================================================
+# SIDEBAR
+# =====================================================
 
 st.sidebar.title("🛡️ SocialShield")
+st.sidebar.caption("AI-Based Fake Social Media Account Detection")
 
-st.sidebar.caption(
-    "AI-Based Fake Social Media Account Detection"
+st.sidebar.write(
+    f"Logged in: {st.session_state.get('user_email', 'User')}"
 )
 
 page = st.sidebar.radio(
     "Navigation",
-    [
-        "Account checker",
-        "History",
-        "About"
-    ]
+    ["Account checker", "History", "About"]
 )
 
+if st.sidebar.button("Logout", use_container_width=True):
+    logout_user()
+    st.rerun()
 
-# ==================================================
-# PAGE 1: ACCOUNT CHECKER
-# ==================================================
+
+# =====================================================
+# ACCOUNT CHECKER
+# =====================================================
 
 if page == "Account checker":
 
@@ -235,23 +291,15 @@ if page == "Account checker":
     <div class="hero">
         <h1>Social Media Account Analyzer</h1>
         <p>
-        Analyze social media profile characteristics
-        and estimate whether an account looks suspicious.
+        Analyze public profile characteristics and estimate
+        whether an account appears suspicious.
         </p>
     </div>
     """, unsafe_allow_html=True)
 
-    left, right = st.columns(
-        [1.35, 0.85],
-        gap="large"
-    )
-
-    # ----------------------------------------------
-    # INPUT FORM
-    # ----------------------------------------------
+    left, right = st.columns([1.35, 0.85], gap="large")
 
     with left:
-
         st.subheader("Enter Account Information")
 
         with st.form("profile_form"):
@@ -263,23 +311,16 @@ if page == "Account checker":
 
             platform = st.selectbox(
                 "Select Platform",
-                [
-                    "Instagram",
-                    "X",
-                    "Facebook",
-                    "YouTube",
-                    "Other"
-                ]
+                ["Instagram", "X", "Facebook", "YouTube", "Other"]
             )
 
-            c1, c2 = st.columns(2)
+            col1, col2 = st.columns(2)
 
-            with c1:
-
+            with col1:
                 followers = st.number_input(
                     "Followers",
                     min_value=0,
-                    max_value=1000000000,
+                    max_value=1_000_000_000,
                     value=250,
                     step=10
                 )
@@ -287,23 +328,22 @@ if page == "Account checker":
                 posts = st.number_input(
                     "Posts / uploads",
                     min_value=0,
-                    max_value=100000000,
+                    max_value=100_000_000,
                     value=35
                 )
 
                 account_age_days = st.number_input(
                     "Account age (days)",
                     min_value=0,
-                    max_value=50000,
+                    max_value=50_000,
                     value=400
                 )
 
-            with c2:
-
+            with col2:
                 following = st.number_input(
                     "Following",
                     min_value=0,
-                    max_value=1000000000,
+                    max_value=1_000_000_000,
                     value=300,
                     step=10
                 )
@@ -329,14 +369,8 @@ if page == "Account checker":
                 use_container_width=True
             )
 
-    # ----------------------------------------------
-    # INFORMATION PANEL
-    # ----------------------------------------------
-
     with right:
-
         st.subheader("What is checked?")
-
         st.info("👤 Profile completeness")
         st.info("📊 Account activity")
         st.info("👥 Follower and following patterns")
@@ -348,21 +382,12 @@ if page == "Account checker":
             "Never enter passwords or private messages."
         )
 
-    # ----------------------------------------------
-    # PREDICTION
-    # ----------------------------------------------
-
     if submitted:
 
         if not username.strip():
-
-            st.error("Please enter a username before analyzing.")
-
+            st.error("Please enter a username.")
         else:
-
             try:
-
-                # Prepare input information
                 raw = {
                     "username": username.strip(),
                     "followers": int(followers),
@@ -374,7 +399,6 @@ if page == "Account checker":
                     "is_verified": int(is_verified == "Yes")
                 }
 
-                # Extract machine learning features
                 features = build_features(raw)
 
                 if not isinstance(features, dict):
@@ -382,57 +406,34 @@ if page == "Account checker":
                         "build_features() must return a dictionary."
                     )
 
-                # Check required features
-                missing_features = [
-                    feature
-                    for feature in MODEL_FEATURES
+                missing = [
+                    feature for feature in MODEL_FEATURES
                     if feature not in features
                 ]
 
-                if missing_features:
-                    raise ValueError(
-                        f"Missing features: {missing_features}"
-                    )
+                if missing:
+                    raise ValueError(f"Missing model features: {missing}")
 
-                # Create model input
                 X = pd.DataFrame(
                     [[features[name] for name in MODEL_FEATURES]],
                     columns=MODEL_FEATURES
-                )
+                ).apply(pd.to_numeric, errors="raise")
 
-                X = X.apply(
-                    pd.to_numeric,
-                    errors="raise"
-                )
-
-                # Run prediction
                 prediction = model.predict(X)[0]
-
                 probabilities = model.predict_proba(X)[0]
 
                 classes = list(model.classes_)
-
-                if prediction not in classes:
-                    raise ValueError(
-                        "Prediction does not match model classes."
-                    )
-
                 class_index = classes.index(prediction)
 
-                confidence = float(
-                    probabilities[class_index]
-                ) * 100
+                confidence = float(probabilities[class_index]) * 100
 
-                # Convert result into readable text
+                suspicious = is_suspicious_prediction(prediction)
+
                 label = (
                     "Potentially suspicious"
-                    if int(prediction) == 1
+                    if suspicious
                     else "Likely genuine"
                 )
-
-                # ----------------------------------
-                # DISPLAY RESULT
-                # ----------------------------------
 
                 st.divider()
                 st.subheader("Analysis Result")
@@ -443,12 +444,8 @@ if page == "Account checker":
                     st.markdown(
                         f"""
                         <div class="metric-card">
-                            <div class="metric-label">
-                                Estimated Result
-                            </div>
-                            <div class="metric-value">
-                                {label}
-                            </div>
+                            <div class="metric-label">Estimated Result</div>
+                            <div class="metric-value">{label}</div>
                         </div>
                         """,
                         unsafe_allow_html=True
@@ -458,12 +455,8 @@ if page == "Account checker":
                     st.markdown(
                         f"""
                         <div class="metric-card">
-                            <div class="metric-label">
-                                Model Confidence
-                            </div>
-                            <div class="metric-value">
-                                {confidence:.1f}%
-                            </div>
+                            <div class="metric-label">Model Confidence</div>
+                            <div class="metric-value">{confidence:.1f}%</div>
                         </div>
                         """,
                         unsafe_allow_html=True
@@ -473,125 +466,115 @@ if page == "Account checker":
                     st.markdown(
                         f"""
                         <div class="metric-card">
-                            <div class="metric-label">
-                                Platform
-                            </div>
-                            <div class="metric-value">
-                                {platform}
-                            </div>
+                            <div class="metric-label">Platform</div>
+                            <div class="metric-value">{platform}</div>
                         </div>
                         """,
                         unsafe_allow_html=True
                     )
 
-                # ----------------------------------
-                # FEATURE SUMMARY
-                # ----------------------------------
-
                 st.write("### Feature Summary")
-
-                feature_df = pd.DataFrame([features])
-
                 st.dataframe(
-                    feature_df,
+                    pd.DataFrame([features]),
                     use_container_width=True,
                     hide_index=True
                 )
 
-                # ----------------------------------
-                # CONFIDENCE BAR
-                # ----------------------------------
-
                 st.write("### Prediction Confidence")
-
-                st.progress(
-                    min(max(confidence / 100, 0.0), 1.0)
-                )
-
-                # ----------------------------------
-                # RESULT EXPLANATION
-                # ----------------------------------
+                st.progress(max(0.0, min(confidence / 100, 1.0)))
 
                 st.warning(
-                    "This is an educational estimate based on "
-                    "synthetic training data. It cannot prove "
-                    "that an account is fake or genuine."
+                    "This is an educational estimate based on synthetic "
+                    "training data. It cannot prove that an account is fake "
+                    "or genuine. Model confidence is not verified accuracy."
                 )
 
-                # ----------------------------------
-                # SAVE HISTORY
-                # ----------------------------------
+                # Save to Supabase
+                try:
+                    save_detection({
+                        "username": username.strip(),
+                        "platform": platform,
+                        "result": label,
+                        "confidence": round(confidence, 2),
+                        "followers": int(followers),
+                        "following": int(following),
+                        "posts": int(posts),
+                        "account_age_days": int(account_age_days)
+                    })
 
-                save_history({
-                    "username": username.strip(),
-                    "platform": platform,
-                    "result": label,
-                    "confidence": round(confidence, 2),
-                    "followers": int(followers),
-                    "following": int(following),
-                    "posts": int(posts),
-                    "account_age_days": int(account_age_days)
-                })
+                    st.success("Scan saved to your Supabase history.")
+
+                except Exception as save_error:
+                    st.error(
+                        "Prediction completed, but the scan could not "
+                        f"be saved to Supabase: {save_error}"
+                    )
 
             except Exception as error:
-
-                st.error(
-                    "An error occurred during prediction."
-                )
-
+                st.error("An error occurred during prediction.")
                 st.exception(error)
 
 
-# ==================================================
-# PAGE 2: HISTORY
-# ==================================================
+# =====================================================
+# HISTORY
+# =====================================================
 
 elif page == "History":
 
     st.markdown("""
     <div class="hero">
         <h1>Analysis History</h1>
-        <p>
-        View previously analyzed social media accounts.
-        </p>
+        <p>View the scans saved under your account.</p>
     </div>
     """, unsafe_allow_html=True)
 
-    if HISTORY_PATH.exists():
+    try:
+        history = get_detection_history()
 
-        try:
+        if history:
+            history_df = pd.DataFrame(history)
 
-            history = pd.read_csv(HISTORY_PATH)
+            display_columns = [
+                column for column in [
+                    "username",
+                    "platform",
+                    "result",
+                    "confidence",
+                    "followers",
+                    "following",
+                    "posts",
+                    "account_age_days",
+                    "created_at"
+                ]
+                if column in history_df.columns
+            ]
 
-            if not history.empty:
+            st.dataframe(
+                history_df[display_columns],
+                use_container_width=True,
+                hide_index=True
+            )
 
-                st.dataframe(
-                    history.tail(100).iloc[::-1],
-                    use_container_width=True,
-                    hide_index=True
-                )
+            st.caption(f"Total scans: {len(history_df)}")
 
-                if st.button("🗑️ Clear History"):
-
-                    HISTORY_PATH.unlink(missing_ok=True)
-
-                    st.success("Analysis history cleared.")
-
+            if st.button("Delete my scan history"):
+                try:
+                    delete_detection_history()
+                    st.success("Your scan history was deleted.")
                     st.rerun()
+                except Exception as error:
+                    st.error(f"Could not delete history: {error}")
 
-            else:
-                st.info("No analysis history available.")
+        else:
+            st.info("You have not saved any scans yet.")
 
-        except Exception as error:
-            st.error(f"Could not read history: {error}")
-
-    else:
-        st.info("No accounts have been analyzed yet.")
+    except Exception as error:
+        st.error(f"Could not retrieve history: {error}")
 
 
-# ==================================================
-# PAGE 3: ABOUT
-# ==================================================
+# =====================================================
+# ABOUT
+# =====================================================
 
 else:
 
@@ -608,43 +591,39 @@ else:
     st.subheader("Project Overview")
 
     st.write("""
-    SocialShield is a machine-learning demonstration
-    project designed to analyze social media profile
-    characteristics.
-
-    It uses manually entered public profile information
-    to estimate whether an account appears suspicious.
+    SocialShield is a machine-learning demonstration project.
+    It analyzes public profile characteristics and estimates
+    whether an account appears suspicious.
     """)
 
     st.subheader("Technologies Used")
 
-    technologies = [
+    for technology in [
         "Python",
         "Streamlit",
         "Pandas",
-        "NumPy",
         "Scikit-learn",
         "Random Forest Classification",
+        "Supabase PostgreSQL",
         "Feature Engineering"
-    ]
-
-    for technology in technologies:
+    ]:
         st.markdown(f"- {technology}")
 
     st.subheader("Working Process")
 
     st.markdown("""
-    1. User enters public profile information.
-    2. The system extracts numerical features.
-    3. The Random Forest model analyzes the features.
-    4. The application displays an estimated result.
-    5. The analysis is saved in history.
+    1. User creates an account or logs in.
+    2. User enters public profile information.
+    3. The application extracts machine-learning features.
+    4. The Random Forest model generates an estimate.
+    5. The result is saved in Supabase.
+    6. The user can view or delete their own scan history.
     """)
 
     st.subheader("Disclaimer")
 
     st.info(
-        "This project uses synthetic demonstration data. "
-        "Its predictions are not validated real-world findings "
-        "and should not be used as proof that an account is fake."
+        "SocialShield is an educational demonstration. "
+        "Predictions trained on synthetic data are not proof "
+        "of account authenticity."
     )
