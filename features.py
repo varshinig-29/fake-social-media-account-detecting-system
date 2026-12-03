@@ -1,55 +1,77 @@
-"""Shared account-only feature engineering for training and app inference."""
 
-import math
+import re
 
-
-FEATURE_NAMES = [
-    "log_followers",
-    "log_following",
-    "log_media_count",
-    "log_bio_length",
-    "log_follower_following_ratio",
-    "username_length",
+MODEL_FEATURES = [
+    "followers",
+    "following",
+    "posts",
+    "account_age_days",
+    "follower_following_ratio",
+    "posts_per_day",
+    "bio_length",
     "username_digit_ratio",
-    "has_profile_picture",
-    "is_private",
+    "username_has_many_digits",
+    "has_profile_pic",
+    "is_verified"
 ]
 
-FEATURE_LABELS = {
-    "log_followers": "Follower count",
-    "log_following": "Following count",
-    "log_media_count": "Media count",
-    "log_bio_length": "Bio length",
-    "log_follower_following_ratio": "Follower/following balance",
-    "username_length": "Username length",
-    "username_digit_ratio": "Username digit share",
-    "has_profile_picture": "Profile picture",
-    "is_private": "Private-account setting",
-}
 
+def build_features(profile):
 
-def engineer_profile(profile):
-    """Return model features from the same eight visible profile fields."""
-    followers = max(float(profile["userFollowerCount"]), 0.0)
-    following = max(float(profile["userFollowingCount"]), 0.0)
-    media_count = max(float(profile["userMediaCount"]), 0.0)
-    bio_length = max(float(profile["userBiographyLength"]), 0.0)
-    username_length = max(float(profile["usernameLength"]), 1.0)
-    digit_count = max(float(profile["usernameDigitCount"]), 0.0)
+    username = str(profile.get("username", "") or "")
+
+    followers = max(
+        0, int(profile.get("followers", 0) or 0)
+    )
+
+    following = max(
+        0, int(profile.get("following", 0) or 0)
+    )
+
+    posts = max(
+        0, int(profile.get("posts", 0) or 0)
+    )
+
+    age = max(
+        0, int(profile.get("account_age_days", 0) or 0)
+    )
+
+    bio = str(profile.get("bio", "") or "")
+
+    digits = sum(
+        ch.isdigit() for ch in username
+    )
+
+    length = max(len(username), 1)
 
     return {
-        "log_followers": math.log1p(followers),
-        "log_following": math.log1p(following),
-        "log_media_count": math.log1p(media_count),
-        "log_bio_length": math.log1p(bio_length),
-        "log_follower_following_ratio": math.log((followers + 1.0) / (following + 1.0)),
-        "username_length": username_length,
-        "username_digit_ratio": digit_count / username_length,
-        "has_profile_picture": float(profile["userHasProfilPic"]),
-        "is_private": float(profile["userIsPrivate"]),
+
+        "followers": followers,
+
+        "following": following,
+
+        "posts": posts,
+
+        "account_age_days": age,
+
+        "follower_following_ratio":
+            followers / (following + 1),
+
+        "posts_per_day":
+            posts / (age + 1),
+
+        "bio_length":
+            len(bio),
+
+        "username_digit_ratio":
+            digits / length,
+
+        "username_has_many_digits":
+            int(bool(re.search(r"\d{4,}", username))),
+
+        "has_profile_pic":
+            int(bool(profile.get("has_profile_pic", 0))),
+
+        "is_verified":
+            int(bool(profile.get("is_verified", 0)))
     }
-
-
-def feature_vector(profile):
-    engineered = engineer_profile(profile)
-    return [engineered[name] for name in FEATURE_NAMES]
