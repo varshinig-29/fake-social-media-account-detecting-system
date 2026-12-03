@@ -1,5 +1,7 @@
 
 from pathlib import Path
+import time
+import re
 
 import pandas as pd
 import streamlit as st
@@ -30,6 +32,10 @@ st.set_page_config(
     page_icon="🛡️",
     layout="wide"
 )
+
+# Initialize registration cooldown state
+if "registration_attempt_time" not in st.session_state:
+    st.session_state.registration_attempt_time = 0.0
 
 
 # =====================================================
@@ -120,6 +126,7 @@ div[data-testid="stForm"] {
 
 @st.cache_resource
 def get_model():
+
     MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
 
     loaded_model = load_or_train_model(MODEL_PATH)
@@ -144,7 +151,6 @@ def get_model():
 
 
 def is_suspicious_prediction(value):
-    """Interpret the model's positive class."""
 
     normalized = str(value).strip().lower()
 
@@ -158,86 +164,190 @@ def is_suspicious_prediction(value):
 
 
 # =====================================================
+# AUTHENTICATION ERROR HANDLING
+# =====================================================
+
+def show_auth_error(error, action="Registration"):
+
+    message = str(error)
+    lower_message = message.lower()
+
+    if (
+        "security purposes" in lower_message
+        or "after" in lower_message and "seconds" in lower_message
+        or "rate limit" in lower_message
+        or "too many requests" in lower_message
+        or "429" in lower_message
+    ):
+
+        match = re.search(r"(\d+)\s*seconds?", message, re.IGNORECASE)
+
+        if match:
+            wait_seconds = int(match.group(1))
+            st.error(
+                f"Supabase temporarily limited {action.lower()} requests. "
+                f"Please wait at least {wait_seconds} seconds before trying again."
+            )
+        else:
+            st.error(
+                f"Too many {action.lower()} attempts. "
+                "Please wait a little while before trying again."
+            )
+
+    else:
+        st.error(f"{action} failed: {message}")
+
+
+# =====================================================
 # LOGIN / REGISTER
 # =====================================================
 
 def authentication_page():
+
     st.markdown("""
     <div class="hero">
         <h1>🛡️ Welcome to SocialShield</h1>
-        <p>Sign in or create an account to analyze profiles and save your scan history.</p>
+        <p>
+        Sign in or create an account to analyze profiles
+        and save your scan history.
+        </p>
     </div>
     """, unsafe_allow_html=True)
 
-    login_tab, register_tab = st.tabs(["Login", "Create account"])
+    login_tab, register_tab = st.tabs(
+        ["Login", "Create account"]
+    )
+
+    # -------------------------------------------------
+    # LOGIN
+    # -------------------------------------------------
 
     with login_tab:
+
         with st.form("login_form"):
-            email = st.text_input("Email address", key="login_email")
+
+            email = st.text_input(
+                "Email address",
+                key="login_email"
+            )
+
             password = st.text_input(
                 "Password",
                 type="password",
                 key="login_password"
             )
+
             login_submit = st.form_submit_button(
                 "Login",
                 use_container_width=True
             )
 
         if login_submit:
+
             if not email.strip() or not password:
                 st.error("Enter your email and password.")
+
             else:
+
                 try:
-                    login_user(email.strip(), password)
+                    with st.spinner("Logging in..."):
+                        login_user(email.strip(), password)
+
                     st.success("Login successful!")
                     st.rerun()
+
                 except Exception as error:
-                    st.error(f"Login failed: {error}")
+                    show_auth_error(error, "Login")
+
+    # -------------------------------------------------
+    # REGISTRATION
+    # -------------------------------------------------
 
     with register_tab:
+
         with st.form("register_form"):
-            new_email = st.text_input("Email address", key="register_email")
+
+            new_email = st.text_input(
+                "Email address",
+                key="register_email"
+            )
+
             new_password = st.text_input(
                 "Password",
                 type="password",
                 key="register_password"
             )
+
             confirm_password = st.text_input(
                 "Confirm password",
                 type="password"
             )
 
+            # Calculate remaining local cooldown
+            elapsed = (
+                time.time()
+                - st.session_state.registration_attempt_time
+            )
+
+            remaining = max(0, int(60 - elapsed + 0.99))
+
             register_submit = st.form_submit_button(
                 "Create account",
-                use_container_width=True
+                use_container_width=True,
+                disabled=remaining > 0
+            )
+
+        if remaining > 0:
+            st.info(
+                f"Please wait {remaining} seconds before another "
+                "registration attempt."
             )
 
         if register_submit:
+
             if not new_email.strip() or not new_password:
                 st.error("Enter an email address and password.")
+
             elif new_password != confirm_password:
                 st.error("The passwords do not match.")
+
             elif len(new_password) < 8:
                 st.error("Use a password with at least 8 characters.")
+
             else:
+
+                # Set cooldown before contacting Supabase
+                st.session_state.registration_attempt_time = time.time()
+
                 try:
-                    response = register_user(
-                        new_email.strip(),
-                        new_password
-                    )
+
+                    with st.spinner(
+                        "Creating your SocialShield account..."
+                    ):
+
+                        response = register_user(
+                            new_email.strip(),
+                            new_password
+                        )
 
                     if response.session:
-                        st.success("Account created. You are now logged in.")
-                        st.rerun()
-                    else:
+
                         st.success(
-                            "Account created. Check your email for a "
-                            "verification link, then return here to log in."
+                            "Account created. You are now logged in."
+                        )
+
+                        st.rerun()
+
+                    else:
+
+                        st.success(
+                            "Account created successfully. "
+                            "Check your email for the verification link, "
+                            "then return here to log in."
                         )
 
                 except Exception as error:
-                    st.error(f"Registration failed: {error}")
+                    show_auth_error(error, "Registration")
 
 
 # =====================================================
@@ -245,6 +355,7 @@ def authentication_page():
 # =====================================================
 
 if not get_current_user():
+
     authentication_page()
     st.stop()
 
@@ -254,8 +365,11 @@ if not get_current_user():
 # =====================================================
 
 try:
+
     model = get_model()
+
 except Exception as error:
+
     st.error(f"Model loading or training failed: {error}")
     st.stop()
 
@@ -265,7 +379,10 @@ except Exception as error:
 # =====================================================
 
 st.sidebar.title("🛡️ SocialShield")
-st.sidebar.caption("AI-Based Fake Social Media Account Detection")
+
+st.sidebar.caption(
+    "AI-Based Fake Social Media Account Detection"
+)
 
 st.sidebar.write(
     f"Logged in: {st.session_state.get('user_email', 'User')}"
@@ -277,6 +394,7 @@ page = st.sidebar.radio(
 )
 
 if st.sidebar.button("Logout", use_container_width=True):
+
     logout_user()
     st.rerun()
 
@@ -297,9 +415,13 @@ if page == "Account checker":
     </div>
     """, unsafe_allow_html=True)
 
-    left, right = st.columns([1.35, 0.85], gap="large")
+    left, right = st.columns(
+        [1.35, 0.85],
+        gap="large"
+    )
 
     with left:
+
         st.subheader("Enter Account Information")
 
         with st.form("profile_form"):
@@ -317,6 +439,7 @@ if page == "Account checker":
             col1, col2 = st.columns(2)
 
             with col1:
+
                 followers = st.number_input(
                     "Followers",
                     min_value=0,
@@ -340,6 +463,7 @@ if page == "Account checker":
                 )
 
             with col2:
+
                 following = st.number_input(
                     "Following",
                     min_value=0,
@@ -370,7 +494,9 @@ if page == "Account checker":
             )
 
     with right:
+
         st.subheader("What is checked?")
+
         st.info("👤 Profile completeness")
         st.info("📊 Account activity")
         st.info("👥 Follower and following patterns")
@@ -385,9 +511,13 @@ if page == "Account checker":
     if submitted:
 
         if not username.strip():
+
             st.error("Please enter a username.")
+
         else:
+
             try:
+
                 raw = {
                     "username": username.strip(),
                     "followers": int(followers),
@@ -407,12 +537,15 @@ if page == "Account checker":
                     )
 
                 missing = [
-                    feature for feature in MODEL_FEATURES
+                    feature
+                    for feature in MODEL_FEATURES
                     if feature not in features
                 ]
 
                 if missing:
-                    raise ValueError(f"Missing model features: {missing}")
+                    raise ValueError(
+                        f"Missing model features: {missing}"
+                    )
 
                 X = pd.DataFrame(
                     [[features[name] for name in MODEL_FEATURES]],
@@ -420,12 +553,16 @@ if page == "Account checker":
                 ).apply(pd.to_numeric, errors="raise")
 
                 prediction = model.predict(X)[0]
+
                 probabilities = model.predict_proba(X)[0]
 
                 classes = list(model.classes_)
+
                 class_index = classes.index(prediction)
 
-                confidence = float(probabilities[class_index]) * 100
+                confidence = (
+                    float(probabilities[class_index]) * 100
+                )
 
                 suspicious = is_suspicious_prediction(prediction)
 
@@ -441,6 +578,7 @@ if page == "Account checker":
                 a, b, c = st.columns(3)
 
                 with a:
+
                     st.markdown(
                         f"""
                         <div class="metric-card">
@@ -452,6 +590,7 @@ if page == "Account checker":
                     )
 
                 with b:
+
                     st.markdown(
                         f"""
                         <div class="metric-card">
@@ -463,6 +602,7 @@ if page == "Account checker":
                     )
 
                 with c:
+
                     st.markdown(
                         f"""
                         <div class="metric-card">
@@ -474,6 +614,7 @@ if page == "Account checker":
                     )
 
                 st.write("### Feature Summary")
+
                 st.dataframe(
                     pd.DataFrame([features]),
                     use_container_width=True,
@@ -481,7 +622,10 @@ if page == "Account checker":
                 )
 
                 st.write("### Prediction Confidence")
-                st.progress(max(0.0, min(confidence / 100, 1.0)))
+
+                st.progress(
+                    max(0.0, min(confidence / 100, 1.0))
+                )
 
                 st.warning(
                     "This is an educational estimate based on synthetic "
@@ -489,28 +633,38 @@ if page == "Account checker":
                     "or genuine. Model confidence is not verified accuracy."
                 )
 
-                # Save to Supabase
-                try:
-                    save_detection({
-                        "username": username.strip(),
-                        "platform": platform,
-                        "result": label,
-                        "confidence": round(confidence, 2),
-                        "followers": int(followers),
-                        "following": int(following),
-                        "posts": int(posts),
-                        "account_age_days": int(account_age_days)
-                    })
+                # -------------------------------------
+                # SAVE TO SUPABASE
+                # -------------------------------------
 
-                    st.success("Scan saved to your Supabase history.")
+                try:
+
+                    with st.spinner("Saving scan to your history..."):
+
+                        save_detection({
+                            "username": username.strip(),
+                            "platform": platform,
+                            "result": label,
+                            "confidence": round(confidence, 2),
+                            "followers": int(followers),
+                            "following": int(following),
+                            "posts": int(posts),
+                            "account_age_days": int(account_age_days)
+                        })
+
+                    st.success(
+                        "Scan saved to your Supabase history."
+                    )
 
                 except Exception as save_error:
+
                     st.error(
                         "Prediction completed, but the scan could not "
                         f"be saved to Supabase: {save_error}"
                     )
 
             except Exception as error:
+
                 st.error("An error occurred during prediction.")
                 st.exception(error)
 
@@ -529,13 +683,16 @@ elif page == "History":
     """, unsafe_allow_html=True)
 
     try:
+
         history = get_detection_history()
 
         if history:
+
             history_df = pd.DataFrame(history)
 
             display_columns = [
-                column for column in [
+                column
+                for column in [
                     "username",
                     "platform",
                     "result",
@@ -555,21 +712,37 @@ elif page == "History":
                 hide_index=True
             )
 
-            st.caption(f"Total scans: {len(history_df)}")
+            st.caption(
+                f"Total scans: {len(history_df)}"
+            )
 
             if st.button("Delete my scan history"):
+
                 try:
+
                     delete_detection_history()
-                    st.success("Your scan history was deleted.")
+
+                    st.success(
+                        "Your scan history was deleted."
+                    )
+
                     st.rerun()
+
                 except Exception as error:
-                    st.error(f"Could not delete history: {error}")
+
+                    st.error(
+                        f"Could not delete history: {error}"
+                    )
 
         else:
+
             st.info("You have not saved any scans yet.")
 
     except Exception as error:
-        st.error(f"Could not retrieve history: {error}")
+
+        st.error(
+            f"Could not retrieve history: {error}"
+        )
 
 
 # =====================================================
@@ -598,7 +771,7 @@ else:
 
     st.subheader("Technologies Used")
 
-    for technology in [
+    technologies = [
         "Python",
         "Streamlit",
         "Pandas",
@@ -606,7 +779,9 @@ else:
         "Random Forest Classification",
         "Supabase PostgreSQL",
         "Feature Engineering"
-    ]:
+    ]
+
+    for technology in technologies:
         st.markdown(f"- {technology}")
 
     st.subheader("Working Process")
