@@ -16,7 +16,8 @@ from supabase_db import (
     get_current_user,
     save_detection,
     get_detection_history,
-    delete_detection_history
+    delete_detection_history,
+    resend_confirmation_email
 )
 
 
@@ -33,7 +34,6 @@ st.set_page_config(
     layout="wide"
 )
 
-# Initialize registration cooldown state
 if "registration_attempt_time" not in st.session_state:
     st.session_state.registration_attempt_time = 0.0
 
@@ -145,7 +145,9 @@ def get_model():
         hasattr(loaded_model, "n_features_in_")
         and loaded_model.n_features_in_ != len(MODEL_FEATURES)
     ):
-        raise ValueError("Model feature count does not match MODEL_FEATURES.")
+        raise ValueError(
+            "Model feature count does not match MODEL_FEATURES."
+        )
 
     return loaded_model
 
@@ -174,16 +176,22 @@ def show_auth_error(error, action="Registration"):
 
     if (
         "security purposes" in lower_message
-        or "after" in lower_message and "seconds" in lower_message
+        or ("after" in lower_message and "seconds" in lower_message)
         or "rate limit" in lower_message
         or "too many requests" in lower_message
+        or "too many" in lower_message
         or "429" in lower_message
     ):
 
-        match = re.search(r"(\d+)\s*seconds?", message, re.IGNORECASE)
+        match = re.search(
+            r"(\d+)\s*seconds?",
+            message,
+            re.IGNORECASE
+        )
 
         if match:
             wait_seconds = int(match.group(1))
+
             st.error(
                 f"Supabase temporarily limited {action.lower()} requests. "
                 f"Please wait at least {wait_seconds} seconds before trying again."
@@ -191,15 +199,23 @@ def show_auth_error(error, action="Registration"):
         else:
             st.error(
                 f"Too many {action.lower()} attempts. "
-                "Please wait a little while before trying again."
+                "Please wait before trying again. "
+                "Do not repeatedly submit requests."
             )
+
+    elif "email not confirmed" in lower_message:
+
+        st.warning(
+            "Your account exists, but your email is not confirmed. "
+            "Use the Resend Confirmation Email section below."
+        )
 
     else:
         st.error(f"{action} failed: {message}")
 
 
 # =====================================================
-# LOGIN / REGISTER
+# LOGIN / REGISTER / EMAIL VERIFICATION
 # =====================================================
 
 def authentication_page():
@@ -251,7 +267,11 @@ def authentication_page():
 
                 try:
                     with st.spinner("Logging in..."):
-                        login_user(email.strip(), password)
+
+                        login_user(
+                            email.strip(),
+                            password
+                        )
 
                     st.success("Login successful!")
                     st.rerun()
@@ -283,13 +303,15 @@ def authentication_page():
                 type="password"
             )
 
-            # Calculate remaining local cooldown
             elapsed = (
                 time.time()
                 - st.session_state.registration_attempt_time
             )
 
-            remaining = max(0, int(60 - elapsed + 0.99))
+            remaining = max(
+                0,
+                int(60 - elapsed + 0.99)
+            )
 
             register_submit = st.form_submit_button(
                 "Create account",
@@ -306,17 +328,20 @@ def authentication_page():
         if register_submit:
 
             if not new_email.strip() or not new_password:
-                st.error("Enter an email address and password.")
+                st.error(
+                    "Enter an email address and password."
+                )
 
             elif new_password != confirm_password:
                 st.error("The passwords do not match.")
 
             elif len(new_password) < 8:
-                st.error("Use a password with at least 8 characters.")
+                st.error(
+                    "Use a password with at least 8 characters."
+                )
 
             else:
 
-                # Set cooldown before contacting Supabase
                 st.session_state.registration_attempt_time = time.time()
 
                 try:
@@ -342,12 +367,82 @@ def authentication_page():
 
                         st.success(
                             "Account created successfully. "
-                            "Check your email for the verification link, "
-                            "then return here to log in."
+                            "Please confirm your email before logging in."
+                        )
+
+                        st.info(
+                            "Open the Resend Confirmation Email section "
+                            "below if you need another confirmation email."
                         )
 
                 except Exception as error:
                     show_auth_error(error, "Registration")
+
+    # -------------------------------------------------
+    # RESEND CONFIRMATION EMAIL
+    # -------------------------------------------------
+
+    st.divider()
+
+    st.subheader("📧 Email Verification")
+
+    st.write(
+        "Already created an account but haven't confirmed "
+        "your email? You can request a new confirmation email here."
+    )
+
+    st.info(
+        "Enter the same email address you used when creating "
+        "your SocialShield account."
+    )
+
+    with st.form("resend_confirmation_form"):
+
+        resend_email = st.text_input(
+            "Registered email address",
+            key="resend_email",
+            placeholder="Enter your registered email"
+        )
+
+        resend_submit = st.form_submit_button(
+            "Resend Confirmation Email",
+            use_container_width=True
+        )
+
+    if resend_submit:
+
+        if not resend_email.strip():
+
+            st.error("Please enter your registered email address.")
+
+        else:
+
+            try:
+
+                with st.spinner(
+                    "Requesting confirmation email..."
+                ):
+
+                    resend_confirmation_email(
+                        resend_email.strip()
+                    )
+
+                st.success(
+                    "Your confirmation request was submitted. "
+                    "Check your inbox and Spam/Junk folder."
+                )
+
+                st.info(
+                    "If no email arrives, wait before trying again. "
+                    "Supabase may temporarily limit email requests."
+                )
+
+            except Exception as error:
+
+                show_auth_error(
+                    error,
+                    "Email confirmation"
+                )
 
 
 # =====================================================
@@ -370,7 +465,10 @@ try:
 
 except Exception as error:
 
-    st.error(f"Model loading or training failed: {error}")
+    st.error(
+        f"Model loading or training failed: {error}"
+    )
+
     st.stop()
 
 
@@ -393,7 +491,10 @@ page = st.sidebar.radio(
     ["Account checker", "History", "About"]
 )
 
-if st.sidebar.button("Logout", use_container_width=True):
+if st.sidebar.button(
+    "Logout",
+    use_container_width=True
+):
 
     logout_user()
     st.rerun()
@@ -525,8 +626,12 @@ if page == "Account checker":
                     "posts": int(posts),
                     "account_age_days": int(account_age_days),
                     "bio": bio.strip(),
-                    "has_profile_pic": int(has_profile_pic == "Yes"),
-                    "is_verified": int(is_verified == "Yes")
+                    "has_profile_pic": int(
+                        has_profile_pic == "Yes"
+                    ),
+                    "is_verified": int(
+                        is_verified == "Yes"
+                    )
                 }
 
                 features = build_features(raw)
@@ -550,7 +655,10 @@ if page == "Account checker":
                 X = pd.DataFrame(
                     [[features[name] for name in MODEL_FEATURES]],
                     columns=MODEL_FEATURES
-                ).apply(pd.to_numeric, errors="raise")
+                ).apply(
+                    pd.to_numeric,
+                    errors="raise"
+                )
 
                 prediction = model.predict(X)[0]
 
@@ -624,7 +732,10 @@ if page == "Account checker":
                 st.write("### Prediction Confidence")
 
                 st.progress(
-                    max(0.0, min(confidence / 100, 1.0))
+                    max(
+                        0.0,
+                        min(confidence / 100, 1.0)
+                    )
                 )
 
                 st.warning(
@@ -639,7 +750,9 @@ if page == "Account checker":
 
                 try:
 
-                    with st.spinner("Saving scan to your history..."):
+                    with st.spinner(
+                        "Saving scan to your history..."
+                    ):
 
                         save_detection({
                             "username": username.strip(),
@@ -665,7 +778,10 @@ if page == "Account checker":
 
             except Exception as error:
 
-                st.error("An error occurred during prediction.")
+                st.error(
+                    "An error occurred during prediction."
+                )
+
                 st.exception(error)
 
 
@@ -736,7 +852,9 @@ elif page == "History":
 
         else:
 
-            st.info("You have not saved any scans yet.")
+            st.info(
+                "You have not saved any scans yet."
+            )
 
     except Exception as error:
 
