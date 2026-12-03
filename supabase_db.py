@@ -4,14 +4,20 @@ from supabase import create_client
 
 
 # =====================================================
+# CONFIGURATION
+# =====================================================
+
+APP_URL = (
+    "https://fake-social-media-account-detecting-system.streamlit.app/"
+)
+
+
+# =====================================================
 # SUPABASE CONNECTION
 # =====================================================
 
 def get_supabase_client():
-    """
-    Create or reuse the Supabase client for the current
-    Streamlit session.
-    """
+    """Create or reuse the Supabase client."""
 
     if "supabase_client" not in st.session_state:
 
@@ -20,14 +26,10 @@ def get_supabase_client():
             key = st.secrets["SUPABASE_KEY"].strip()
 
             if not url or not key:
-                raise ValueError(
-                    "Supabase URL or key is empty."
-                )
+                raise ValueError("Supabase URL or key is empty.")
 
             if not url.startswith("https://"):
-                raise ValueError(
-                    "Invalid Supabase URL. Use your project URL."
-                )
+                raise ValueError("Invalid Supabase project URL.")
 
             client = create_client(url, key)
 
@@ -41,17 +43,13 @@ def get_supabase_client():
                         refresh_token
                     )
                 except Exception:
-                    # Expired session: require a fresh login.
                     for session_key in [
                         "access_token",
                         "refresh_token",
                         "user_id",
                         "user_email"
                     ]:
-                        st.session_state.pop(
-                            session_key,
-                            None
-                        )
+                        st.session_state.pop(session_key, None)
 
             st.session_state["supabase_client"] = client
 
@@ -68,7 +66,6 @@ def get_supabase_client():
 # =====================================================
 
 def get_auth_error_message(error):
-    """Convert Supabase authentication errors into readable messages."""
 
     message = str(error).lower()
 
@@ -76,20 +73,22 @@ def get_auth_error_message(error):
         "too many" in message
         or "rate limit" in message
         or "email rate limit" in message
+        or "429" in message
     ):
         return (
-            "Too many registration attempts. "
+            "Supabase registration or email rate limit reached. "
             "Please wait before trying again. "
-            "If your account already exists, try logging in."
+            "Do not repeatedly register."
         )
 
     if (
         "already registered" in message
         or "user already exists" in message
+        or "duplicate key" in message
     ):
         return (
             "This email may already be registered. "
-            "Please try logging in."
+            "Please try logging in or confirm your existing account."
         )
 
     if "invalid login credentials" in message:
@@ -97,11 +96,11 @@ def get_auth_error_message(error):
 
     if "email not confirmed" in message:
         return (
-            "Please verify your email before logging in. "
-            "Check your inbox for the confirmation link."
+            "Your email is not confirmed yet. "
+            "Please open the latest confirmation email."
         )
 
-    if "password" in message and "weak" in message:
+    if "weak password" in message:
         return "Please choose a stronger password."
 
     return str(error)
@@ -112,7 +111,7 @@ def get_auth_error_message(error):
 # =====================================================
 
 def _store_session(session):
-    """Store authentication details in Streamlit session state."""
+    """Store authenticated user session."""
 
     if not session or not session.user:
         raise ValueError("Invalid authentication session.")
@@ -128,7 +127,7 @@ def _store_session(session):
 # =====================================================
 
 def register_user(email, password):
-    """Register a new user using Supabase Auth."""
+    """Register a user with the correct confirmation redirect."""
 
     email = (email or "").strip().lower()
 
@@ -145,7 +144,10 @@ def register_user(email, password):
     try:
         response = client.auth.sign_up({
             "email": email,
-            "password": password
+            "password": password,
+            "options": {
+                "email_redirect_to": APP_URL
+            }
         })
 
         if response.session:
@@ -160,11 +162,42 @@ def register_user(email, password):
 
 
 # =====================================================
+# RESEND CONFIRMATION EMAIL
+# =====================================================
+
+def resend_confirmation_email(email):
+    """Resend signup confirmation with the correct redirect URL."""
+
+    email = (email or "").strip().lower()
+
+    if not email:
+        raise ValueError("Please enter your email address.")
+
+    client = get_supabase_client()
+
+    try:
+        response = client.auth.resend({
+            "type": "signup",
+            "email": email,
+            "options": {
+                "email_redirect_to": APP_URL
+            }
+        })
+
+        return response
+
+    except Exception as error:
+        raise ValueError(
+            get_auth_error_message(error)
+        ) from error
+
+
+# =====================================================
 # USER LOGIN
 # =====================================================
 
 def login_user(email, password):
-    """Log in an existing Supabase user."""
+    """Log in an existing user."""
 
     email = (email or "").strip().lower()
 
@@ -200,13 +233,13 @@ def login_user(email, password):
 # =====================================================
 
 def get_current_user():
-    """Return the current authenticated user ID."""
+    """Return current authenticated user ID."""
 
     return st.session_state.get("user_id")
 
 
 def get_current_user_email():
-    """Return the current user's email."""
+    """Return current user's email."""
 
     return st.session_state.get("user_email")
 
@@ -216,7 +249,7 @@ def get_current_user_email():
 # =====================================================
 
 def logout_user():
-    """Sign out the current user and clear local session data."""
+    """Sign out and clear session information."""
 
     client = st.session_state.get("supabase_client")
 
@@ -243,14 +276,12 @@ def logout_user():
 # =====================================================
 
 def save_detection(record):
-    """Save a scan belonging to the authenticated user."""
+    """Save a scan belonging to the current user."""
 
     user_id = get_current_user()
 
     if not user_id:
-        raise ValueError(
-            "Please log in before saving a scan."
-        )
+        raise ValueError("Please log in before saving a scan.")
 
     required_fields = [
         "username",
@@ -307,7 +338,7 @@ def save_detection(record):
 # =====================================================
 
 def get_detection_history():
-    """Retrieve scans belonging only to the current user."""
+    """Retrieve only the current user's scan history."""
 
     user_id = get_current_user()
 
@@ -338,7 +369,7 @@ def get_detection_history():
 # =====================================================
 
 def delete_detection_history():
-    """Delete only the current user's scan records."""
+    """Delete only the current user's scan history."""
 
     user_id = get_current_user()
 
