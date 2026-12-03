@@ -1,26 +1,26 @@
 
 from pathlib import Path
+
 import pandas as pd
 import streamlit as st
 
-from train_model import train_and_save_model
+from train_model import load_or_train_model
 from features import build_features, MODEL_FEATURES
 
 
-# --------------------------------------------------
+# ==================================================
 # PATH CONFIGURATION
-# --------------------------------------------------
+# ==================================================
 
 BASE_DIR = Path(__file__).resolve().parent
 
 MODEL_PATH = BASE_DIR / "models" / "fake_detector_pipeline.pkl"
-
 HISTORY_PATH = BASE_DIR / "data" / "detection_history.csv"
 
 
-# --------------------------------------------------
+# ==================================================
 # STREAMLIT CONFIGURATION
-# --------------------------------------------------
+# ==================================================
 
 st.set_page_config(
     page_title="SocialShield | Account Checker",
@@ -30,9 +30,9 @@ st.set_page_config(
 )
 
 
-# --------------------------------------------------
+# ==================================================
 # CUSTOM CSS
-# --------------------------------------------------
+# ==================================================
 
 st.markdown("""
 <style>
@@ -48,7 +48,6 @@ html, body, [class*="css"] {
     radial-gradient(circle at 12% 8%, rgba(28,120,120,.22), transparent 28%),
     radial-gradient(circle at 88% 18%, rgba(98,73,180,.22), transparent 30%),
     linear-gradient(135deg,#07111f,#101b2c,#091421);
-
     color: #edf5ff;
 }
 
@@ -66,13 +65,11 @@ h1, h2, h3 {
     padding: 28px 30px;
     border: 1px solid #29465b;
     border-radius: 22px;
-
     background: linear-gradient(
         120deg,
         rgba(18,50,66,.92),
         rgba(30,34,67,.88)
     );
-
     margin-bottom: 22px;
 }
 
@@ -84,10 +81,8 @@ h1, h2, h3 {
 .metric-card {
     padding: 18px;
     border-radius: 16px;
-
     background: rgba(17,34,53,.88);
     border: 1px solid #294157;
-
     min-height: 110px;
 }
 
@@ -98,20 +93,14 @@ h1, h2, h3 {
 
 .metric-value {
     color: #f4f8ff;
-    font-size: 1.5rem;
+    font-size: 1.35rem;
     font-weight: 700;
 }
 
 div.stButton > button {
     border-radius: 12px;
     border: 0;
-
-    background: linear-gradient(
-        90deg,
-        #21b6a8,
-        #5478e8
-    );
-
+    background: linear-gradient(90deg,#21b6a8,#5478e8);
     color: white;
     font-weight: 700;
     padding: .65rem 1.2rem;
@@ -128,9 +117,9 @@ div[data-testid="stForm"] {
 """, unsafe_allow_html=True)
 
 
-# --------------------------------------------------
+# ==================================================
 # MODEL LOADING
-# --------------------------------------------------
+# ==================================================
 
 @st.cache_resource
 def get_model():
@@ -141,58 +130,64 @@ def get_model():
     )
 
     try:
+        loaded_model = load_or_train_model(MODEL_PATH)
 
-        # Train a fresh model when the application starts.
-        # This avoids using an incompatible old pickle file.
-        model = train_and_save_model(MODEL_PATH)
+        required_methods = [
+            "predict",
+            "predict_proba"
+        ]
 
-        if not callable(getattr(model, "predict", None)):
+        for method in required_methods:
+            if not callable(getattr(loaded_model, method, None)):
+                raise TypeError(
+                    f"Model is missing required method: {method}"
+                )
+
+        if not hasattr(loaded_model, "classes_"):
             raise TypeError(
-                "The trained model does not support predict()."
+                "Model does not contain classes_."
             )
 
-        if not callable(getattr(model, "predict_proba", None)):
-            raise TypeError(
-                "The trained model does not support predict_proba()."
+        if len(loaded_model.classes_) < 2:
+            raise ValueError(
+                "Model must contain at least two classes."
             )
 
-        if not hasattr(model, "classes_"):
-            raise TypeError(
-                "The trained model does not contain classes_."
+        if (
+            hasattr(loaded_model, "n_features_in_")
+            and loaded_model.n_features_in_ != len(MODEL_FEATURES)
+        ):
+            raise ValueError(
+                "Model feature count does not match MODEL_FEATURES."
             )
 
-        return model
+        return loaded_model
 
     except Exception as error:
-
-        st.error(
-            f"Model loading or training failed: {error}"
-        )
-
+        st.error(f"Model loading or training failed: {error}")
         st.stop()
 
 
 model = get_model()
 
 
-# --------------------------------------------------
+# ==================================================
 # SAVE ANALYSIS HISTORY
-# --------------------------------------------------
+# ==================================================
 
 def save_history(row):
 
     try:
-
         HISTORY_PATH.parent.mkdir(
             parents=True,
             exist_ok=True
         )
 
-        frame = pd.DataFrame([row])
+        new_record = pd.DataFrame([row])
 
         if HISTORY_PATH.exists():
 
-            frame.to_csv(
+            new_record.to_csv(
                 HISTORY_PATH,
                 mode="a",
                 header=False,
@@ -201,21 +196,18 @@ def save_history(row):
 
         else:
 
-            frame.to_csv(
+            new_record.to_csv(
                 HISTORY_PATH,
                 index=False
             )
 
     except Exception as error:
-
-        st.warning(
-            f"Could not save history: {error}"
-        )
+        st.warning(f"Could not save history: {error}")
 
 
-# --------------------------------------------------
+# ==================================================
 # SIDEBAR NAVIGATION
-# --------------------------------------------------
+# ==================================================
 
 st.sidebar.title("🛡️ SocialShield")
 
@@ -241,19 +233,16 @@ if page == "Account checker":
 
     st.markdown("""
     <div class="hero">
-
         <h1>Social Media Account Analyzer</h1>
-
         <p>
         Analyze social media profile characteristics
         and estimate whether an account looks suspicious.
         </p>
-
     </div>
     """, unsafe_allow_html=True)
 
     left, right = st.columns(
-        [1.35, .85],
+        [1.35, 0.85],
         gap="large"
     )
 
@@ -263,9 +252,7 @@ if page == "Account checker":
 
     with left:
 
-        st.subheader(
-            "Enter Account Information"
-        )
+        st.subheader("Enter Account Information")
 
         with st.form("profile_form"):
 
@@ -348,29 +335,13 @@ if page == "Account checker":
 
     with right:
 
-        st.subheader(
-            "What is checked?"
-        )
+        st.subheader("What is checked?")
 
-        st.info(
-            "👤 Profile completeness"
-        )
-
-        st.info(
-            "📊 Account activity"
-        )
-
-        st.info(
-            "👥 Follower and following patterns"
-        )
-
-        st.info(
-            "📅 Account age"
-        )
-
-        st.info(
-            "🔎 Username characteristics"
-        )
+        st.info("👤 Profile completeness")
+        st.info("📊 Account activity")
+        st.info("👥 Follower and following patterns")
+        st.info("📅 Account age")
+        st.info("🔎 Username characteristics")
 
         st.warning(
             "Enter only public, non-sensitive information. "
@@ -385,44 +356,33 @@ if page == "Account checker":
 
         if not username.strip():
 
-            st.error(
-                "Please enter a username before analyzing."
-            )
+            st.error("Please enter a username before analyzing.")
 
         else:
 
             try:
 
-                # Collect input details
+                # Prepare input information
                 raw = {
-
                     "username": username.strip(),
-
                     "followers": int(followers),
-
                     "following": int(following),
-
                     "posts": int(posts),
-
-                    "account_age_days": int(
-                        account_age_days
-                    ),
-
+                    "account_age_days": int(account_age_days),
                     "bio": bio.strip(),
-
-                    "has_profile_pic": int(
-                        has_profile_pic == "Yes"
-                    ),
-
-                    "is_verified": int(
-                        is_verified == "Yes"
-                    )
+                    "has_profile_pic": int(has_profile_pic == "Yes"),
+                    "is_verified": int(is_verified == "Yes")
                 }
 
-                # Convert inputs into ML features
+                # Extract machine learning features
                 features = build_features(raw)
 
-                # Verify feature availability
+                if not isinstance(features, dict):
+                    raise TypeError(
+                        "build_features() must return a dictionary."
+                    )
+
+                # Check required features
                 missing_features = [
                     feature
                     for feature in MODEL_FEATURES
@@ -430,57 +390,43 @@ if page == "Account checker":
                 ]
 
                 if missing_features:
-
                     raise ValueError(
                         f"Missing features: {missing_features}"
                     )
 
-                # Create prediction dataframe
+                # Create model input
                 X = pd.DataFrame(
-                    [
-                        [
-                            features[name]
-                            for name in MODEL_FEATURES
-                        ]
-                    ],
+                    [[features[name] for name in MODEL_FEATURES]],
                     columns=MODEL_FEATURES
                 )
 
-                # Convert all feature values to numeric
                 X = X.apply(
                     pd.to_numeric,
                     errors="raise"
                 )
 
-                # Check model methods
-                if not callable(
-                    getattr(model, "predict", None)
-                ):
+                # Run prediction
+                prediction = model.predict(X)[0]
 
-                    raise TypeError(
-                        "Model does not support prediction."
-                    )
-
-                # Predict result
-                prediction = int(
-                    model.predict(X)[0]
-                )
-
-                # Get prediction probabilities
                 probabilities = model.predict_proba(X)[0]
 
-                class_index = list(
-                    model.classes_
-                ).index(prediction)
+                classes = list(model.classes_)
+
+                if prediction not in classes:
+                    raise ValueError(
+                        "Prediction does not match model classes."
+                    )
+
+                class_index = classes.index(prediction)
 
                 confidence = float(
                     probabilities[class_index]
                 ) * 100
 
-                # Convert prediction into readable result
+                # Convert result into readable text
                 label = (
                     "Potentially suspicious"
-                    if prediction == 1
+                    if int(prediction) == 1
                     else "Likely genuine"
                 )
 
@@ -489,65 +435,50 @@ if page == "Account checker":
                 # ----------------------------------
 
                 st.divider()
-
-                st.subheader(
-                    "Analysis Result"
-                )
+                st.subheader("Analysis Result")
 
                 a, b, c = st.columns(3)
 
                 with a:
-
                     st.markdown(
                         f"""
                         <div class="metric-card">
-
                             <div class="metric-label">
                                 Estimated Result
                             </div>
-
                             <div class="metric-value">
                                 {label}
                             </div>
-
                         </div>
                         """,
                         unsafe_allow_html=True
                     )
 
                 with b:
-
                     st.markdown(
                         f"""
                         <div class="metric-card">
-
                             <div class="metric-label">
                                 Model Confidence
                             </div>
-
                             <div class="metric-value">
                                 {confidence:.1f}%
                             </div>
-
                         </div>
                         """,
                         unsafe_allow_html=True
                     )
 
                 with c:
-
                     st.markdown(
                         f"""
                         <div class="metric-card">
-
                             <div class="metric-label">
                                 Platform
                             </div>
-
                             <div class="metric-value">
                                 {platform}
                             </div>
-
                         </div>
                         """,
                         unsafe_allow_html=True
@@ -557,13 +488,9 @@ if page == "Account checker":
                 # FEATURE SUMMARY
                 # ----------------------------------
 
-                st.write(
-                    "### Feature Summary"
-                )
+                st.write("### Feature Summary")
 
-                feature_df = pd.DataFrame(
-                    [features]
-                )
+                feature_df = pd.DataFrame([features])
 
                 st.dataframe(
                     feature_df,
@@ -575,23 +502,18 @@ if page == "Account checker":
                 # CONFIDENCE BAR
                 # ----------------------------------
 
-                st.write(
-                    "### Prediction Confidence"
-                )
+                st.write("### Prediction Confidence")
 
                 st.progress(
-                    min(
-                        max(confidence / 100, 0.0),
-                        1.0
-                    )
+                    min(max(confidence / 100, 0.0), 1.0)
                 )
 
                 # ----------------------------------
-                # EXPLANATION
+                # RESULT EXPLANATION
                 # ----------------------------------
 
                 st.warning(
-                    "This is an educational estimate using "
+                    "This is an educational estimate based on "
                     "synthetic training data. It cannot prove "
                     "that an account is fake or genuine."
                 )
@@ -601,27 +523,14 @@ if page == "Account checker":
                 # ----------------------------------
 
                 save_history({
-
                     "username": username.strip(),
-
                     "platform": platform,
-
                     "result": label,
-
-                    "confidence": round(
-                        confidence,
-                        2
-                    ),
-
+                    "confidence": round(confidence, 2),
                     "followers": int(followers),
-
                     "following": int(following),
-
                     "posts": int(posts),
-
-                    "account_age_days": int(
-                        account_age_days
-                    )
+                    "account_age_days": int(account_age_days)
                 })
 
             except Exception as error:
@@ -641,13 +550,10 @@ elif page == "History":
 
     st.markdown("""
     <div class="hero">
-
         <h1>Analysis History</h1>
-
         <p>
         View previously analyzed social media accounts.
         </p>
-
     </div>
     """, unsafe_allow_html=True)
 
@@ -655,9 +561,7 @@ elif page == "History":
 
         try:
 
-            history = pd.read_csv(
-                HISTORY_PATH
-            )
+            history = pd.read_csv(HISTORY_PATH)
 
             if not history.empty:
 
@@ -667,37 +571,22 @@ elif page == "History":
                     hide_index=True
                 )
 
-                if st.button(
-                    "🗑️ Clear History"
-                ):
+                if st.button("🗑️ Clear History"):
 
-                    HISTORY_PATH.unlink(
-                        missing_ok=True
-                    )
+                    HISTORY_PATH.unlink(missing_ok=True)
 
-                    st.success(
-                        "Analysis history cleared."
-                    )
+                    st.success("Analysis history cleared.")
 
                     st.rerun()
 
             else:
-
-                st.info(
-                    "No analysis history available."
-                )
+                st.info("No analysis history available.")
 
         except Exception as error:
-
-            st.error(
-                f"Could not read history: {error}"
-            )
+            st.error(f"Could not read history: {error}")
 
     else:
-
-        st.info(
-            "No accounts have been analyzed yet."
-        )
+        st.info("No accounts have been analyzed yet.")
 
 
 # ==================================================
@@ -708,20 +597,15 @@ else:
 
     st.markdown("""
     <div class="hero">
-
         <h1>About SocialShield</h1>
-
         <p>
         An AI-based educational project for analyzing
         social media account characteristics.
         </p>
-
     </div>
     """, unsafe_allow_html=True)
 
-    st.subheader(
-        "Project Overview"
-    )
+    st.subheader("Project Overview")
 
     st.write("""
     SocialShield is a machine-learning demonstration
@@ -732,9 +616,7 @@ else:
     to estimate whether an account appears suspicious.
     """)
 
-    st.subheader(
-        "Technologies Used"
-    )
+    st.subheader("Technologies Used")
 
     technologies = [
         "Python",
@@ -747,14 +629,9 @@ else:
     ]
 
     for technology in technologies:
+        st.markdown(f"- {technology}")
 
-        st.markdown(
-            f"- {technology}"
-        )
-
-    st.subheader(
-        "Working Process"
-    )
+    st.subheader("Working Process")
 
     st.markdown("""
     1. User enters public profile information.
@@ -764,9 +641,7 @@ else:
     5. The analysis is saved in history.
     """)
 
-    st.subheader(
-        "Disclaimer"
-    )
+    st.subheader("Disclaimer")
 
     st.info(
         "This project uses synthetic demonstration data. "
